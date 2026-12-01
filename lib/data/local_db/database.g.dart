@@ -12751,7 +12751,7 @@ class CrowdEventReport extends DataClass
   /// Stable client-generated idempotency key used by the cloud uploader.
   final String reportKey;
 
-  /// Firebase Auth UID captured when the report is queued. Never a phone number.
+  /// Supabase Auth UID captured when the report is queued. Never a phone number.
   final String ownerUid;
   final int? tripId;
   final int? localReviewId;

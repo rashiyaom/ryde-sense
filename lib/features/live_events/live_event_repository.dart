@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:drift/drift.dart';
 
 import '../../data/local_db/database.dart';
+import '../../core/config/supabase_config.dart';
 import '../../core/utils/angular_units.dart';
 import '../../data/services/live_ml_inference_service.dart';
 import '../../location/location_service.dart';
@@ -12,7 +13,10 @@ import 'event_library_repository.dart';
 
 class LiveEventRepository {
   final AppDatabase db;
-  LiveEventRepository(this.db);
+  final String? Function() currentOwner;
+  LiveEventRepository(this.db, {String? Function()? currentOwner})
+      : currentOwner = currentOwner ?? (() => SupabaseConfig.isConfigured
+          ? SupabaseConfig.client.auth.currentUser?.id : null);
 
   Stream<List<LiveEventReview>> watchTrip(int tripId) =>
       (db.select(db.liveEventReviews)
@@ -51,6 +55,7 @@ class LiveEventRepository {
             startGpsLat: Value(fix?.latitude),
             startGpsLng: Value(fix?.longitude),
             triggerPhrase: const Value('live_sensor'),
+            computedParameters: Value(jsonEncode({'capture_owner_uid': currentOwner()})),
             classification: Value(prediction.label),
             peakMetric: Value(
               type == 'bump' && prediction.topFeatures['z_peak_mps2'] != null
@@ -161,6 +166,9 @@ class LiveEventRepository {
       throw StateError('This event was rejected by the rider.');
     }
     if (row.reviewStatus != 'pending') return;
+    if (row.confirmed != true) {
+      throw StateError('Confirm the event before saving its location.');
+    }
     EventLibraryRepository.validateCoordinates(row.latitude, row.longitude);
     if (row.latitude == null || row.longitude == null) {
       throw StateError('No GPS coordinate was available for this event.');

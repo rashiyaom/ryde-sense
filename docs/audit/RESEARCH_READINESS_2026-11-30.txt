@@ -1,0 +1,294 @@
+RIDESENSE — RESEARCH READINESS AND MOBILE SYSTEM AUDIT
+Date: 30 November 2026
+Scope: current working tree, including Supabase crowdsourcing and Android phone-camera changes.
+
+VERDICT
+The app is suitable for controlled engineering trials, but the current evidence does
+not support treating its output as a validated, synchronized, ground-truth research
+dataset. Important defects remain in legacy sensor interpretation, label provenance,
+photo/sensor association and background lifecycle consistency. Some are in the new
+camera/community implementation. Earlier successful tests and deployment checks
+establish specific behaviors, not end-to-end research correctness.
+
+Research objective inferred from README.md: time-aligned vehicle/rider sensor data,
+road-event labels, photographic context, and exportable ML datasets. No separate
+study protocol, required timing error, target hardware list, or minimum measured
+accuracy was supplied. Recommendations below therefore state acceptance criteria
+rather than claiming that any particular scientific accuracy has been demonstrated.
+
+METHOD AND LIMITS
+Reviewed the sensor parser/persistence path, rule-based detector, review/confirmation,
+GPS association, native photo planner and importer, recovery, community upload/cache,
+Supabase policies/matching, and selected export/training paths. This is a targeted
+system audit, not a claim that every line or every UI flow was executed.
+
+To conserve credits, reused the preceding 318-test regression result, static analysis
+(no errors/warnings), native source compilation, 15 planner assertions, SQL tests,
+and hosted synthetic-account/privacy checks. Did not repeat that full suite or write
+to production for this audit. New synthetic checks reproduced two parser defects and
+one planner defect. Android APK assembly, physical sensor timing, camera exposure,
+long rides and locked-screen behavior are still not validated on hardware here.
+
+Evidence categories:
+REPRODUCED = executed with synthetic input against current code.
+SOURCE = a directly identifiable code path; real-world impact remains to be measured.
+DESIGN/VALIDATION GAP = missing guarantee or study methodology, not a proven crash.
+P0 = fix before interpreting affected data as ground truth.
+P1 = fix before an uncontrolled pilot or claiming the full feature works reliably.
+P2 = harden before scale or strong generalization claims.
+
+FINDINGS
+
+01. P0 / REPRODUCED — Legacy acceleration units depend on measured magnitude.
+Source: lib/ble/parsers/esp32_watch_parser.dart:175.
+For non-V2 frames, squared magnitude between 0.1 and 16 causes multiplication by
+9.80665; outside that interval values are retained. Synthetic z=3.9 becomes about
+38.25 m/s², whereas z=4.1 remains about 4.1. The same physical unit convention can
+therefore change within one ride. Genuine large impacts can appear smaller than
+moderate ones; jerk, severity and training features become unreliable.
+Fix: explicit versioned unit declarations per device/session. Reject ambiguous
+legacy frames unless the user selects a documented unit convention. Preserve raw
+values and conversion metadata. Test continuity around every parser threshold.
+V2 bypasses this particular heuristic; do not generalize this finding to all packets.
+
+02. P0 / SOURCE — Saving a location can promote an unanswered detection to a
+completed/exportable event.
+Sources: lib/features/live_events/live_event_repository.dart:158;
+lib/data/repositories/export_repository_impl.dart:111.
+saveLocation rejects confirmed=false but accepts confirmed=null. It then sets the
+associated event status to completed. The standard export selects completed events.
+Thus a detection with no affirmative rider answer can enter the normal completed
+label path after Save for alerts. This does not automatically bypass community
+confirmation, which separately requires true; the concern is research-label quality.
+Fix: separate completion, alert-saving, rider confirmation and adjudication states.
+Export explicit label source/status and require a study-defined acceptance rule.
+Acceptance test: an unanswered detection never becomes a confirmed training label
+merely because its coordinate was saved.
+
+03. P0 / SOURCE — GPS photos and sensor detections are different event identities.
+Sources: lib/camera/phone_evidence_importer.dart:26;
+lib/features/live_events/live_event_repository.dart:32;
+lib/features/live_events/community_service.dart:buildCommunityEvidence.
+The photo importer creates an event keyed by phone_gps:<encounter>; ML capture
+creates a separate live_sensor event. No reconciliation joins these two IDs.
+Consequently opening the sensor event can show no photos although the nearby GPS
+photo event has eight. Automatic report evidence searches the sensor event ID and
+can therefore select zero images. Independent storage integrity is not the same as
+multimodal event alignment.
+Fix: a durable encounter identity with explicit links among prediction, crossing,
+measured impact, review and photo frames. Preserve ambiguities when two bumps are
+close; do not silently use nearest timestamp as definitive matching.
+Acceptance: one replay containing two close hazards links every photo to the intended
+sensor event and exposes confidence/uncertainty in the association.
+
+04. P1 / REPRODUCED — The 16-byte sensor format drops its device timestamp.
+Source: lib/ble/parsers/esp32_watch_parser.dart:151.
+This branch reads acceleration at offsets 4/8/12 but never assigns the first four
+bytes to rawTimestampMs. A synthetic timestamp of 123456 produces a null monotonic
+timestamp. Inter-sample calculations may fall back to packet arrival timing.
+Fix: decode and test the timestamp, including wraparound/reboot handling.
+
+05. P1 / SOURCE — Cross-device arrival timestamps are not calibrated sample clocks.
+Sources: lib/ble/parsers/esp32_watch_parser.dart:244;
+lib/data/repositories/sensor_repository_impl.dart:178;
+lib/data/services/event_cross_validator.dart:103.
+Watch UTC timestamps are assigned with DateTime.now() on receipt. Cross-validation
+uses UTC peak differences. Device uptime is retained for some formats and used in
+parts of the detector, but this does not establish a shared clock among devices and
+camera. BLE buffering can appear as mechanical propagation delay.
+Fix: retain device sample time AND host receive time, estimate offset/drift with
+uncertainty, and flag resets/gaps. Measure synchronization against a common physical
+impulse before interpreting fork/footboard lag scientifically.
+
+06. P1 / SOURCE — Packet-loss diagnostics cannot use the generated row sequence.
+Sources: lib/ble/parsers/esp32_watch_parser.dart:90;
+lib/data/repositories/sensor_repository_impl.dart:150.
+The V2 packet's sequence bytes are not represented in parsed sample fields. The DB
+assigns its own incrementing number to received rows. Missing transmitted packets
+therefore do not create gaps in that number. Raw bytes are retained, so offline
+reconstruction may be possible; a sequence-contiguous export is not evidence of a
+loss-free acquisition.
+Fix: preserve device sequence separately, record gaps/duplicates/reboots and expose
+per-device completeness in the trip summary and export.
+
+07. P1 / SOURCE — Derived attitude/linear acceleration can be mistaken for measured
+or sensor-fused values.
+Source: lib/ble/parsers/esp32_watch_parser.dart:211.
+Quaternion and gravity removal are derived from instantaneous acceleration. During
+braking or impact, acceleration is not gravity alone. This can distort linear
+acceleration and orientation precisely during target events. It is not an independent
+orientation measurement or full gyro fusion.
+Fix: use an explicitly validated attitude estimator and calibration, or label these
+fields as estimates with algorithm/version and validity limits. Keep raw IMU channels
+available for reprocessing.
+
+08. P1 / SOURCE — GPS age can exceed the community matching error budget.
+Source: lib/prealert/road_event_watcher.dart:55.
+An event can inherit a fix up to 10 seconds old with reported accuracy up to 50 m.
+Sharing later checks horizontal accuracy <=15 m, but does not incorporate motion
+since the fix. At 10 m/s, a 10-second-old accurate fix can be roughly 100 m from the
+impact, exceeding the 25 m grouping radius. Stored review accuracy alone conceals
+this temporal error.
+Fix: persist fix timestamp and event offset; interpolate trajectory or enforce a
+speed-dependent displacement budget. Export spatial and temporal uncertainty.
+
+09. P1 / SOURCE — Real neighboring impacts can be suppressed.
+Source: lib/prealert/road_event_watcher.dart:40.
+The watcher requires 600 ms of normal predictions to reset an episode and also uses
+a three-second detection cooldown. Distinct bumps in a close cluster can merge or
+be omitted. This may be intentional noise suppression, but biases event counts and
+recall for dense road defects.
+Fix: segment using event duration and signal recovery; test double/triple impacts
+at controlled spacing. Record suppression decisions for later auditing.
+
+10. P1 / SOURCE — Consent to photos does not guarantee eventual inclusion.
+Sources: lib/features/live_events/community_service.dart:_queueConfirmed and
+buildCommunityEvidence; lib/data/repositories/crowd_event_report_repository.dart:63;
+supabase/migrations/202611300002_private_crowd_verification.sql:77.
+Evidence is snapshotted when the report is queued. Photos arriving later are not
+added; duplicate review submission is blocked and server payloads are immutable.
+Even after event-ID reconciliation, a confirmation before the after-burst finishes
+can permanently submit a report without its expected photos.
+Fix: separate immutable observation from a versioned/append-only evidence manifest,
+or finalize evidence before submission with a bounded wait and explicit missing
+reason. Never imply that an empty evidence array proves no photos were captured.
+
+11. P1 / SOURCE — Upload backlog delays withdrawals and hazard refresh.
+Sources: lib/features/live_events/community_service.dart:run;
+lib/data/repositories/supabase_crowd_event_sync_service.dart:75.
+One busy loop uploads up to 50 reports sequentially before processing withdrawals,
+status updates and fresh hazards. A report RPC can wait 15 s; each of up to eight
+photos can wait 20 s. Repeated failures can keep the oldest batch at the queue head.
+The 20-second timer is not a guarantee of a 20-second refresh interval. Newly
+withdrawn hazards may remain in use until refresh or the one-hour cache expiry.
+Fix: independent bounded workers, prioritize withdrawal/control messages, fair retry
+scheduling with backoff, and separate photo transfer from report delivery.
+Acceptance: a stalled photo upload cannot delay a withdrawal or hazard refresh.
+
+12. P1 / SOURCE — Automatic queue ownership has a restart/session boundary gap.
+Source: lib/features/live_events/community_service.dart:_queueConfirmed.
+A review acquires its owner binding when the background listener processes it and
+only if detectedAt >= the current session/opt-in boundary. If the process stops
+after saving a review but before saving that binding, the old review may not be
+automatically queued on restart. Re-enabling sharing can also process old already-
+bound unsent reviews despite the UI describing new events.
+Fix: persist authenticated ownership and consent version atomically with detection/
+confirmation; explicitly define opt-out behavior for queued reports. Test crash
+points and account switches. An in-memory current session is not durable ownership.
+
+13. P1 / REPRODUCED — An armed camera encounter survives hazard invalidation.
+Source: android/app/src/main/kotlin/com/example/ride_sensor_capture/HazardPhotoPlanner.kt:tick.
+Expiry/removal checks apply when arming new encounters. Existing encounters continue
+from the retained object. A synthetic encounter still emitted a frame after its
+hazard was removed from the list and its validUntil time passed.
+Fix: revalidate each active encounter every tick; cancel or explicitly mark its
+remaining captures as stale/withdrawn. Do not change historical photos silently.
+
+14. P1 / SOURCE — Before/after labels are planned GPS phases, not exposure-grounded
+impact phases.
+Sources: HazardPhotoPlanner.kt:tick;
+android/app/src/main/kotlin/com/example/ride_sensor_capture/PhoneEvidenceService.kt:252.
+The planner chooses a phase before requesting capture. Camera exposure can occur
+later; onCaptureStarted receives a sensor timestamp but stores wall-clock now.
+The capture phase is not reconciled with measured impact or exposure time. A frame
+requested just before crossing can be exposed after crossing. GPS accuracy of up
+to 20 m also limits exact temporal interpretation.
+Fix: retain exposure monotonic timestamps and clock mapping; classify phases against
+an estimated crossing/impact interval, permitting ambiguous frames. Test deliberately
+slow cameras and compare against reference video.
+
+15. P1 / SOURCE — Interrupted trip duration can exclude retained camera activity.
+Sources: lib/features/trips/trip_controller.dart:140;
+lib/features/trips/interrupted_trip_recovery.dart:20.
+Recovery stops/imports the surviving native photo session, then computes the trip end
+from sensor/GPS rows only. Native camera GPS is not added to those Flutter location
+rows. Images captured after Activity destruction can therefore lie beyond the
+recovered trip end, complicating rate calculations and time-range exports.
+Fix: use explicit per-stream coverage intervals. Preserve late camera coverage without
+pretending sensor data continued for the same period.
+
+16. P1 / DESIGN GAP — “Verified” is account agreement, not independent ground truth.
+Sources: supabase/migrations/202611300002_private_crowd_verification.sql:23,74,115;
+lib/data/services/live_ml_inference_service.dart:241.
+Two authenticated accounts create community verification. Location, confirmation and
+sensor evidence are client assertions; distinct accounts do not establish distinct
+humans. The detector is a threshold/rule system with heuristic confidence, not a
+calibrated probability. GPS prompts can bias riders to agree with an expected hazard.
+Fix: keep community consensus separate from study ground truth. Use blinded reference
+annotations, independent adjudication and measured precision/recall/calibration.
+Rate limits and RLS are useful protections but do not solve scientific independence.
+
+17. P2 / SOURCE — Global database serialization and unbounded status responses limit
+scalability.
+Sources: supabase/migrations/202611300002_private_crowd_verification.sql:74;
+community_report_statuses; lib/data/repositories/supabase_crowd_event_sync_service.dart:178.
+Every submission takes one global advisory lock. The status RPC aggregates every
+owned historical report and the client applies results serially; its limit argument
+does not bound this response. These are concrete bottleneck designs, not measured
+production load failures.
+Fix: spatial/type lock partitioning, pagination/change cursors and load tests at the
+intended rider/event rate. Keep current idempotency and privacy semantics.
+
+18. P2 / DESIGN GAP — Research sampling and evaluation can overstate generalization.
+Sources: HazardPhotoPlanner.kt (known-hazard arming);
+lib/data/services/windowed_feature_extractor_service.dart:96;
+lib/data/services/ml_starter_script_generator.dart:191.
+Camera evidence is preferentially collected at known hazards; unknown events do not
+get pre-event images. Training splits avoid shared raw samples, which is good, but
+chronological separation alone does not guarantee unseen riders, vehicles, roads or
+sessions. Known-hazard evidence and route reuse can bias apparent performance.
+Fix: declare a sampling protocol with negative/control segments and independently
+reviewed unknown events; hold out riders/routes/vehicles for the claims being made.
+Report missing photos and omitted detections rather than dropping them silently.
+
+19. P1 / VALIDATION GAP — Native compilation is not hardware/release readiness.
+Sources: Android camera service, foreground recording service and current validation
+artifacts in docs/ANDROID_PHONE_CAMERA.md and docs/SUPABASE_SETUP.md.
+The tests do not establish USB/BLE device behavior, Camera2 compatibility, autofocus,
+heat/battery impact, OEM background restrictions, or long-session storage behavior.
+No complete APK build/device-road validation was performed in this environment.
+Fix: instrumented Android acceptance runs on the intended devices and OS versions,
+including permission denial/revocation, screen lock, task removal, storage exhaustion,
+Bluetooth disconnect, airplane mode, clock changes and crash recovery.
+
+EXISTING STRENGTHS TO PRESERVE
+- Atomic sensor batch commits keep buffered rows on write failure.
+- Stable report keys and server immutability prevent ordinary retry duplication.
+- Database RLS hides one-contributor hazards and private reports.
+- Two-account publication, withdrawal and consented-photo privacy passed hosted checks.
+- Community cache uses stable local IDs and an offline expiry policy.
+- Photo spool/import keys support recovery and idempotent imports.
+- Raw payloads and timestamps retained in storage can support corrective reprocessing.
+- Standard exports exclude pending events; the defect is the promotion/provenance
+  path, not a blanket claim that every pending row is exported as a confirmed label.
+- Training code contains disjoint-sample/chronological safeguards; group-level
+  generalization still requires additional study design.
+
+RECOMMENDED FIX ORDER
+A. Before pilot data is trusted: 01–07. Establish explicit units/protocols, timestamp
+   provenance, genuine confirmation states and one coherent multimodal event model.
+B. Before unattended field use: 08–15. Bound GPS displacement, segment nearby events,
+   reconcile asynchronous evidence, isolate sync workers and fix lifecycle coverage.
+C. Before publishing research claims: 16–19. Define independent ground truth,
+   measure sensitivity/specificity and timing errors, run real-device long rides,
+   and evaluate on held-out riders/routes rather than just chronological samples.
+
+MINIMUM ACCEPTANCE EVIDENCE
+1. Packet fixtures for every supported format/unit/version; inject loss and reboot.
+2. Common physical impulse across sensors and camera with measured clock error.
+3. Replay with two nearby bumps; separately correct labels and all associated photos.
+4. Null/false/true rider answers and alert-save actions preserve distinct provenance.
+5. Offline/crash tests at every queue and image-commit boundary; compare row/file counts.
+6. Withdraw a hazard during a stalled upload and during an armed camera encounter.
+7. Long Android ride with reference video; inspect actual exposure, GPS quality,
+   thermal throttling, packet completeness and per-stream start/end coverage.
+8. Export audit that proves label provenance and that no raw sample or subject/route
+   leakage crosses the evaluation split used for the stated research claim.
+
+ARTIFACTS AND CHANGE SCOPE
+New diagnostic fixture: docs/audit/research_readiness_reproductions_test.dart.
+The two tests intentionally assert the observed defects; passing means reproduction,
+NOT correctness. Convert them to desired-behavior regression tests when fixed.
+Temporary Kotlin probe: /tmp/RideResearchProbe.kt; output reproduced active encounter
+capture after expiry/removal. Existing normal planner tests do not cover that case.
+No application code, production database or real user data was changed for this audit.

@@ -61,6 +61,20 @@ void main() {
     },
   );
 
+  test('native photos extend interrupted ride coverage beyond sensor samples', () async {
+    final start = DateTime.utc(2026);
+    final trip = await db.into(db.trips).insert(TripsCompanion.insert(startTimeUtc: start));
+    final exposure = start.add(const Duration(seconds: 20));
+    await db.into(db.cameraCaptures).insert(CameraCapturesCompanion.insert(
+      captureKey: 'late', deviceId: 'phone:rear', sequenceNo: 1,
+      capturedAtUtc: exposure, receivedAtUtc: exposure,
+      tripId: drift.Value(trip), filePath: '/test/photo.jpg',
+      width: 1, height: 1, byteLength: 4, sha256: 'test'));
+    final rows = await InterruptedTripRecovery.recover(db, now: exposure.add(const Duration(seconds: 5)));
+    expect(rows.single.endTimeUtc, exposure);
+    expect(rows.single.durationSeconds, 20);
+  });
+
   test('a trip without saved samples closes at its start time', () async {
     final start = DateTime.utc(2026, 11, 6, 10);
     await db.into(db.trips).insert(TripsCompanion.insert(startTimeUtc: start));

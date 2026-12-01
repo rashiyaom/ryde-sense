@@ -3,6 +3,9 @@ import 'package:ride_sensor_capture/data/local_db/database.dart';
 import 'package:ride_sensor_capture/data/services/event_cross_validator.dart';
 
 void main() {
+  test('uncalibrated arrival timestamps cannot cross-confirm', () {
+    expect(EventCrossValidator.validateEvent(eventType: 'bump', readings: []).crossConfirmed, false);
+  });
   group('EventCrossValidator Tests', () {
     test('correlated fork and footboard bump within 120ms confirms event', () {
       final now = DateTime.now().toUtc();
@@ -43,6 +46,7 @@ void main() {
       final result = EventCrossValidator.validateEvent(
         eventType: 'bump',
         readings: readings,
+        timestampsSynchronized: true,
       );
 
       expect(result.crossConfirmed, isTrue);
@@ -88,6 +92,7 @@ void main() {
       final result = EventCrossValidator.validateEvent(
         eventType: 'bump',
         readings: readings,
+        timestampsSynchronized: true,
       );
 
       expect(result.crossConfirmed, isFalse);
@@ -131,6 +136,7 @@ void main() {
       final result = EventCrossValidator.validateEvent(
         eventType: 'bump',
         readings: readings,
+        timestampsSynchronized: true,
       );
 
       expect(result.crossConfirmed, isFalse);

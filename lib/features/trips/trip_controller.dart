@@ -1,4 +1,6 @@
 import '../../location/location_quality.dart';
+import '../../camera/phone_evidence_controller.dart';
+import '../../camera/phone_evidence_importer.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -138,6 +140,12 @@ class TripController extends StateNotifier<TripState> {
 
   Future<void> _recoverInterruptedTrips() async {
     try {
+      // A native photo service can outlive a removed Activity. Finish that old
+      // session before recovering its trip; normal background/resume keeps this
+      // controller alive and does not enter recovery.
+      if (Platform.isAndroid) {
+        await ref.read(phoneEvidenceProvider.notifier).stop();
+      }
       final recovered = await InterruptedTripRecovery.recover(
         ref.read(appDatabaseProvider),
       );
@@ -435,6 +443,7 @@ class TripController extends StateNotifier<TripState> {
 
   Future<Trip?> _endJourney() async {
     if (!state.isJourneyActive) return null;
+    await ref.read(phoneEvidenceProvider.notifier).stop();
     await ref
         .read(eventRecordingControllerProvider.notifier)
         .stopAndSaveEvent(reason: 'Ride ended');
@@ -444,6 +453,7 @@ class TripController extends StateNotifier<TripState> {
     await ref.read(handsfreeSessionServiceProvider).stop();
     await ref.read(roadEventWatcherProvider).flush();
     await ref.read(handsfreeSessionServiceProvider).idle;
+    if (tripId != null) await reconcileTripPhotoContext(ref.read(appDatabaseProvider), tripId);
     _elapsedTimer?.cancel();
     _elapsedTimer = null;
     _positionSubscription?.cancel();
@@ -576,11 +586,6 @@ class TripController extends StateNotifier<TripState> {
         if (distKm > 0.05) {
           eventsPerKm = totalEvents / distKm;
         }
-        final driverScore =
-            (100.0 - (brakes * 4.0) - (turns * 2.5) - (bumps * 1.0)).clamp(
-              10.0,
-              100.0,
-            );
 
         try {
           final existingTrip = await repo.getTrip(tripId);
@@ -607,7 +612,7 @@ class TripController extends StateNotifier<TripState> {
               eventsPerKm: drift.Value(eventsPerKm),
               avgHr: drift.Value(avgHr),
               maxHr: drift.Value(maxHr),
-              driverScore: drift.Value(driverScore),
+              driverScore: const drift.Value(null),
               routeCoordinatesJson: drift.Value(
                 _routePoints.isNotEmpty ? jsonEncode(_routePoints) : null,
               ),

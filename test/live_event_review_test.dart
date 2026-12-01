@@ -48,6 +48,22 @@ void main() {
           .write(TripsCompanion(endTimeUtc: Value(now)))
           .then((_) {});
 
+  test('capture persists account ownership atomically', () async {
+    final owned = LiveEventRepository(db, currentOwner: () => 'rider-a');
+    final id = await owned.capture(tripId: tripId, prediction: prediction);
+    final review = await owned.get(id);
+    final event = await (db.select(db.eventRecords)..where((e) => e.id.equals(review.eventId!))).getSingle();
+    expect(event.computedParameters, contains('"capture_owner_uid":"rider-a"'));
+  });
+
+  test('unanswered detection cannot become a confirmed training label', () async {
+    final id = await capture();
+    await endTrip();
+    await expectLater(repo.saveLocation(id), throwsStateError);
+    expect((await db.select(db.eventRecords).get()).single.status, 'pending_confirmation');
+    expect(await db.select(db.roadEvents).get(), isEmpty);
+  });
+
   test('stores event coordinates, confirmation and feedback without creating a hazard', () async {
     final id = await capture();
     await repo.recordConfirmation(id, 'yes', true);
@@ -135,7 +151,7 @@ void main() {
       try {
         await migrationDb
             .into(migrationDb.trips)
-            .insert(TripsCompanion.insert(startTimeUtc: now));
+            .insert(TripsCompanion.insert(startTimeUtc: now, driverScore: const Value(95)));
         await migrationDb.customStatement(
           'ALTER TABLE pre_alerts DROP COLUMN delivery_status',
         );
@@ -152,6 +168,7 @@ void main() {
         await migrationDb.close();
         migrationDb = AppDatabase.forTesting(NativeDatabase(file));
         expect(await migrationDb.select(migrationDb.trips).get(), hasLength(1));
+        expect((await migrationDb.select(migrationDb.trips).get()).single.driverScore, isNull);
         expect(
           await migrationDb.select(migrationDb.liveEventReviews).get(),
           isEmpty,
@@ -171,7 +188,7 @@ void main() {
           await migrationDb.select(migrationDb.crowdEventReports).get(),
           isEmpty,
         );
-        expect(migrationDb.schemaVersion, 19);
+        expect(migrationDb.schemaVersion, 20);
       } finally {
         await migrationDb.close();
         await temp.delete(recursive: true);

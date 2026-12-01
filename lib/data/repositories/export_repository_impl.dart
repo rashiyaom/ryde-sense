@@ -239,7 +239,7 @@ class ExportRepositoryImpl implements ExportRepository {
               .get();
     }
 
-    // Fetch durable UVC photo captures using the same event/range rules.
+    // Fetch durable photo captures using the same event/range rules.
     List<CameraCapture> allCaptures;
     if (mode == ExportMode.eventsOnly) {
       allCaptures = eventIds.isEmpty
@@ -452,6 +452,9 @@ class ExportRepositoryImpl implements ExportRepository {
         'hr_spike_confirmed_ratio': t.hrSpikeConfirmedRatio,
         'night_driving_pct': t.nightDrivingPct,
         'driver_score': t.driverScore,
+        'driver_score_scale': 10,
+        'driver_score_method': 'experimental_behavior_rate_v1',
+        'driver_score_validated': false,
         'calibration_valid': cal?.calibrationValid ?? false,
         'engine_noise_freq_hz': cal?.engineNoiseFreqHz,
       };
@@ -489,6 +492,17 @@ class ExportRepositoryImpl implements ExportRepository {
     return exportJson;
   }
 
+  // Raw V2 bytes remain the source of truth; local sequence_no is a row index.
+  // Sequence wraps at 65536 and resets on reboot; gaps require session awareness.
+  int? _deviceSequence(SensorReading r) {
+    if (r.deviceType != 'watch') return null;
+    try {
+      final bytes = jsonDecode(r.rawPayload ?? '') as List;
+      if (bytes.length != 32 || bytes[6] is! int || ![1, 2].contains(bytes[6])) return null;
+      return (bytes[4] as int) | ((bytes[5] as int) << 8);
+    } catch (_) { return null; }
+  }
+
   Map<String, dynamic> _formatReading(SensorReading r) {
     return {
       'id': r.id,
@@ -497,6 +511,9 @@ class ExportRepositoryImpl implements ExportRepository {
       'device_type': r.deviceType,
       'mount_location': r.mountLocation,
       'sequence_no': r.sequenceNo,
+      'device_sequence_no': _deviceSequence(r),
+      'timestamp_monotonic_micros': r.timestampMonotonicMicros,
+      'timestamp_basis': 'phone_receive_time',
       'timestamp_utc': r.timestampUtc.toIso8601String(),
       'sensor_type': r.sensorType,
       'event_id': r.eventId,
@@ -1213,7 +1230,7 @@ class ExportRepositoryImpl implements ExportRepository {
       'reading_id,timestamp_iso8601,timestamp_local,timestamp_epoch_ms,sequence_no,device_id,device_type,mount_location,sensor_type,'
       'heart_rate_bpm,accel_x,accel_y,accel_z,linear_accel_x,linear_accel_y,linear_accel_z,'
       'gyro_x,gyro_y,gyro_z,quat_w,quat_x,quat_y,quat_z,timestamp_monotonic_micros,barometer_altitude_m,ppi_ms,'
-      'trip_id,event_id,event_type,event_classification,event_peak_metric,cross_confirmed,voice_command,param_summary',
+      'trip_id,event_id,event_type,event_classification,event_peak_metric,cross_confirmed,voice_command,param_summary,device_sequence_no,timestamp_basis',
     );
 
     for (final r in readings) {
@@ -1233,36 +1250,8 @@ class ExportRepositoryImpl implements ExportRepository {
       double? qY = r.quatY;
       double? qZ = r.quatZ;
 
-      if ((qW == null || linAx == null) &&
-          r.accelX != null &&
-          r.accelY != null &&
-          r.accelZ != null) {
-        final roll = math.atan2(r.accelY!, r.accelZ!);
-        final pitch = math.atan2(
-          -r.accelX!,
-          math.sqrt(r.accelY! * r.accelY! + r.accelZ! * r.accelZ!),
-        );
-        final cr = math.cos(roll * 0.5);
-        final sr = math.sin(roll * 0.5);
-        final cp = math.cos(pitch * 0.5);
-        final sp = math.sin(pitch * 0.5);
-
-        qW ??= cr * cp;
-        qX ??= sr * cp;
-        qY ??= cr * sp;
-        qZ ??= -sr * sp;
-
-        final gxEst = 2.0 * (qX * qZ - qW * qY) * 9.80665;
-        final gyEst = 2.0 * (qW * qX + qY * qZ) * 9.80665;
-        final gzEst = (qW * qW - qX * qX - qY * qY + qZ * qZ) * 9.80665;
-
-        linAx ??= r.accelX! - gxEst;
-        linAy ??= r.accelY! - gyEst;
-        linAz ??= r.accelZ! - gzEst;
-      }
-
-      final monotonicMicros =
-          r.timestampMonotonicMicros ?? (r.timestampUtc.microsecondsSinceEpoch);
+      // Missing fusion output and device clocks stay missing, never fabricated.
+      final monotonicMicros = r.timestampMonotonicMicros;
 
       final row = [
         r.id,
@@ -1295,7 +1284,7 @@ class ExportRepositoryImpl implements ExportRepository {
         qX?.toStringAsFixed(4) ?? '',
         qY?.toStringAsFixed(4) ?? '',
         qZ?.toStringAsFixed(4) ?? '',
-        monotonicMicros,
+        monotonicMicros ?? '',
         r.barometerAltitudeM?.toStringAsFixed(2) ?? '',
         r.ppiMs ?? '',
         r.tripId ?? '',
@@ -1306,6 +1295,8 @@ class ExportRepositoryImpl implements ExportRepository {
         evt?.crossConfirmed ?? false,
         _csvEscape(evt?.triggerPhrase ?? ''),
         _csvEscape(params ?? ''),
+        _deviceSequence(r) ?? '',
+        'phone_receive_time',
       ];
 
       buffer.writeln(row.join(','));
@@ -1742,6 +1733,9 @@ class ExportRepositoryImpl implements ExportRepository {
       'hr_spike_confirmed_ratio': trip.hrSpikeConfirmedRatio,
       'night_driving_pct': trip.nightDrivingPct,
       'driver_score': trip.driverScore,
+      'driver_score_scale': 10,
+      'driver_score_method': 'experimental_behavior_rate_v1',
+      'driver_score_validated': false,
       'calibration_valid': cal?.calibrationValid ?? false,
       'engine_noise_freq_hz': cal?.engineNoiseFreqHz,
       'events': eventsJson,

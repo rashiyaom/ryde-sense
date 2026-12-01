@@ -1,0 +1,134 @@
+RideSense research-readiness fixes and validation — 30 November 2026
+
+Scope
+This follows RESEARCH_READINESS_2026-11-30.txt. It is not a declaration that
+all research risks are resolved or that the application has passed road testing.
+User reference hardware: Vivo Y200 Pro 5G; described watch matches Waveshare
+ESP32-S3-Touch-AMOLED-2.06 with QMI8658. Installed firmware is unknown.
+User approved an explicitly experimental score initially.
+
+Finding-by-finding disposition
+01 FIXED IN PARSER; HARDWARE CONFIGURATION PENDING.
+   Removed sample-magnitude unit inference. V2 accepts exactly 32 bytes with the
+   repository's SI protocol. Legacy formats require explicit acceleration and
+   gyro units. Unsupported/truncated packets are rejected. CSV length no longer
+   incorrectly classifies long text as V2. Legacy configuration is supplied via
+   WATCH_ACCEL_UNIT=g|mps2 and WATCH_GYRO_UNIT=dps|radps Dart defines.
+   Do NOT select values from the board name: obtain the installed firmware or
+   measured packet fixtures. Unknown legacy packets currently produce no samples.
+   This is intentional rejection of unidentified measurements, not evidence
+   that the actual watch is compatible. No watch was flashed.
+02 FIXED. Saving a location requires a positive confirmation; unanswered events
+   remain pending and are excluded from confirmed event datasets.
+03 FIXED FOR UNIQUE MATCHES. Preserve photo and sensor event identities; associate
+   a unique same-type overlapping sensor event within 15 m. Gallery and consented
+   community evidence resolve the association. Reconcile again at ride end and
+   before sharing to handle late sensor writes. Ambiguous matches are not merged.
+   Timing/GPS association is context, not independent proof of an impact.
+04 FIXED. 16-byte packets retain their device timestamp in microseconds.
+05 MITIGATED; CALIBRATION STILL REQUIRED. Uncalibrated receipt timestamps no longer
+   qualify for cross-confirmation. An explicit synchronized-timestamps contract is
+   required. No physical offset/drift calibration has been invented. Per-sensor
+   exports label phone receipt time and preserve missing device clocks as blank.
+06 PARTIAL. JSON and per-sensor CSV expose the original V2 device sequence from
+   retained bytes separately from local sequence_no. This supports offline loss
+   analysis. Live drop counters, rollover/reboot segmentation, and a calibrated
+   cross-device timeline remain future work; local row counts are not loss proof.
+07 FIXED. Parser and per-sensor exporter no longer fabricate quaternion or linear
+   acceleration from one raw acceleration vector. Missing fusion data stays null.
+   Existing roll/pitch feature columns elsewhere are acceleration-derived tilt
+   estimates, not measured attitude; do not use them as motion ground truth.
+08 FIXED FOR LIVE EVENT GEOLOCATION. Require finite positive accuracy, finite
+   nonnegative speed, fix age 0..2 seconds, and accuracy + speed*age <= 15 m.
+   Missing or unsuitable GPS leaves a reviewable event without shareable location.
+09 IMPROVED. Cooldown reduced from 3 s to 600 ms, while normal-state recovery still
+   separates episodes. Tests retain a second bump at 1 s after normal recovery.
+   A classifier that never returns to normal can still merge nearby impacts;
+   actual detector resolution requires reference-labelled replay/road validation.
+10 IMPROVED, NOT RETROACTIVE. Automatic sharing waits for ride end; manual sharing
+   of a live review also waits for ride end. Native photo imports must finish
+   before the ride can close. Photo association runs before evidence is frozen.
+   Already-submitted immutable reports cannot append later photos. A validated
+   attachment revision API is still needed for that case.
+11 FIXED FOR PHOTO-UPLOAD BLOCKING. Independent asynchronous upload worker uses
+   one-report batches; subsequent cache/withdrawal ticks need not await JPEGs.
+   Status queries use bounded keyset pages. Network calls still have timeouts;
+   fairness among permanently failing reports needs additional failure testing.
+12 FIXED FOR NEW DETECTIONS. Account ownership is written transactionally in event
+   metadata at capture. No asynchronous preference-file claim of review ownership.
+   Automatic sharing checks that owner and opt-in time; unowned historical rows
+   are not automatically adopted. Re-enabling cannot silently queue pre-opt-in rows.
+13 FIXED. Active native encounters terminate when their hazard is removed or expires,
+   even before GPS validation. Tests cover withdrawal and expiry after arming.
+14 FIXED WITH EXPLICIT UNCERTAINTY. Use JPEG sensor exposure timestamp only when
+   Camera2 declares the REALTIME clock. Re-evaluate phase using exposure time and
+   GPS accuracy. Otherwise label the phase uncertain and retain timing provenance.
+   Planned phase remains part of frame identity so before/after slots cannot collide
+   when their actual phases are both uncertain. Device timing remains unmeasured.
+15 FIXED. Interrupted trip end includes the latest durable photo. Ending a ride waits
+   for ongoing imports and refuses closure if native manifests remain unimported.
+16 RESEARCH LIMITATION REMAINS. Two accounts establish community agreement, not
+   independent ground truth or two independently identified humans. Detector
+   confidence is heuristic. Do not report it as calibrated probability or accuracy.
+17 IMPROVED. Deployed keyset status RPC, bounded to 200 rows per page, and report
+   locks partitioned by owner and event kind. Consistent lock ordering preserves
+   rate-limit and spatial matching safety. Matching still serializes within a kind;
+   capacity and concurrent transaction performance need load tests.
+18 RESEARCH DESIGN REQUIRED. Existing camera collection targets known hazards and
+   chronological data splits do not prove generalization to unseen riders/routes.
+   Collect unknown hazards and negative examples with independently annotated
+   reference video; keep whole riders/routes out of training during final evaluation.
+   No claim of unbiased sampling or held-out-subject accuracy is made.
+19 DEVICE VALIDATION REQUIRED. Native Kotlin compilation and algorithm tests passed;
+   no complete APK build or physical Vivo/watch road run occurred here.
+
+Experimental score changes
+- Central experimental_behavior_rate_v1 heuristic: 0..10, confirmed harsh behaviour
+  per kilometre. Weights: 0.4 braking, 0.25 sharp turns, 0.25 acceleration.
+- Road bumps/potholes and ordinary turns have no score penalty.
+- Minimum 0.5 km, 60 seconds and 80% of nominal 50 Hz samples from one watch stream.
+  This is a minimum count gate, NOT a validated temporal coverage/loss estimator.
+- Pending unanswered reviews or insufficient data leave the score unavailable.
+- Ride detail explicitly labels the result experimental, not a validated safety rating.
+- Local schema 20 clears incompatible old 10..100 derived scores while preserving
+  rides and observations. Scores are recomputed when event totals are refreshed.
+- A lower heuristic penalty does not establish lower crash risk. Independent rated
+  rides and held-out evaluation are required before calibrating a research score.
+
+Validation completed
+- Full Flutter regression suite: 329 tests passed.
+- Dart analysis: no errors or warnings; existing Material deprecation info remains.
+- Kotlin planner: 23 assertions passed, including delayed exposure phase, uncertain
+  crossing, expiry, withdrawal, and normal eight-frame planning.
+- Native camera/bridge Kotlin compilation against Android 35: passed.
+- PGlite: both database suites passed with migrations 004 and 005, covering RLS,
+  two-account publication, matching, consented photos, withdrawal, absence votes,
+  immutable retries, rate limits, and bounded status pagination.
+- Supabase migrations 202611300004_paged_status and
+  202611300005_partition_report_locks applied to pwvrppjexwxxmdyjkdxt.
+- Additional regression tests cover owner capture, unanswered confirmation,
+  interrupted photo coverage, legacy units/timestamps, blank fusion exports,
+  experimental score bounds, low coverage, GPS displacement and nearby episodes.
+- The original diagnostic reproduction file now asserts the corrected behaviour.
+
+Required device/research acceptance run
+1. Record firmware source/version, BLE service/characteristic and raw packet fixtures;
+   establish acceleration and gyro units. Verify static gravity and known rotations.
+2. Produce a common physical impulse/reference video; measure clock offset, drift,
+   BLE delay and camera exposure error before enabling synchronized cross-validation.
+3. On Vivo, test permission denial/revocation, foreground, screen lock, task removal,
+   battery optimization, reconnect, storage full, clock changes and crash recovery.
+   Force-stop cannot be assumed to preserve active capture.
+4. Repeat rides over labelled known and previously unreported bumps plus ordinary
+   roads. Count missed/merged/false events and inspect before/after/uncertain frames.
+5. Compare row counts, original packet sequences and photo manifests after offline
+   upload and crash recovery. Test permanently failed uploads and old immutable reports.
+6. Label behaviour independently, including correct braking for a hazard. Group final
+   model evaluation by rider and route. Report model version, quality exclusions,
+   per-class precision/recall and score agreement against independent ratings.
+
+Sources checked
+https://www.waveshare.com/wiki/ESP32-S3-Touch-AMOLED-2.06
+https://developer.android.com/reference/android/hardware/camera2/CaptureResult
+Board documentation identifies the sensor, not the installed BLE telemetry firmware.
+Android documentation distinguishes REALTIME sensor timestamps from unknown clocks.

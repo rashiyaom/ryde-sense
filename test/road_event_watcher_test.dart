@@ -19,7 +19,7 @@ void main() {
   setUp(() {
     db = AppDatabase.forTesting(NativeDatabase.memory());
     location = LocationService(clock: () => now);
-    location.injectFixForTesting(LocationFix(latitude: 12.97, longitude: 77.59, timestampUtc: now));
+    location.injectFixForTesting(LocationFix(latitude: 12.97, longitude: 77.59, gpsAccuracyM: 3, gpsSpeedMps: 10, timestampUtc: now));
     alerts = PreAlertService(db: db, voiceService: VoiceAlertService(ttsEnabled: false));
     watcher = RoadEventWatcher(preAlertService: alerts, locationService: location);
   });
@@ -70,6 +70,21 @@ void main() {
     watcher.handlePrediction(prediction(MlPredictedEventType.sharpTurn, 35000));
     await watcher.flush();
     expect(await db.select(db.liveEventReviews).get(), hasLength(1));
+  });
+  test('a recovered episode within three seconds is retained', () async {
+    watcher.beginTrip(1);
+    watcher.handlePrediction(prediction(MlPredictedEventType.mildBump, 0));
+    watcher.handlePrediction(prediction(MlPredictedEventType.normalRiding, 200));
+    watcher.handlePrediction(prediction(MlPredictedEventType.normalRiding, 800));
+    watcher.handlePrediction(prediction(MlPredictedEventType.mildBump, 1000));
+    await watcher.flush();
+    expect(await db.select(db.liveEventReviews).get(), hasLength(2));
+  });
+  test('accurate but displaced GPS does not become an event location', () async {
+    watcher.beginTrip(1);
+    watcher.handlePrediction(prediction(MlPredictedEventType.mildBump, 1900));
+    await watcher.flush();
+    expect((await db.select(db.liveEventReviews).get()).single.latitude, isNull);
   });
   test('a new trip resets event suppression', () async {
     watcher.beginTrip(1);

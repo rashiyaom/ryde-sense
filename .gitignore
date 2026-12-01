@@ -33,7 +33,7 @@ migrate_working_dir/
 /build/
 /coverage/
 
-# Secrets — the Groq API key lives here and must never be committed.
+# Local configuration and secrets must never be committed.
 # Use `.env.example` as the template.
 .env
 /android/key.properties
@@ -54,3 +54,7 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Supabase CLI local linkage/cache
+supabase/.temp/
+supabase/.branches/

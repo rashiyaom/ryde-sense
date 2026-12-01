@@ -8,23 +8,31 @@ void main() {
   setUp(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
-      const MethodChannel('plugins.flutter.io/path_provider'),
-      (MethodCall methodCall) async => '.',
-    );
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (MethodCall methodCall) async => '.',
+        );
   });
 
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
-      const MethodChannel('plugins.flutter.io/path_provider'),
-      null,
-    );
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          null,
+        );
   });
 
-  testWidgets('App renders main navigation shell without crashing', (WidgetTester tester) async {
+  testWidgets('Unconfigured app explains required Supabase settings', (
+    WidgetTester tester,
+  ) async {
     await tester.runAsync(() async {
       await tester.pumpWidget(const RideSensorCaptureApp());
-      expect(find.byType(MainNavigationShell), findsOneWidget);
+      expect(
+        find.text(
+          'Set SUPABASE_URL and SUPABASE_ANON_KEY to connect RideSense.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.byType(MainNavigationShell), findsNothing);
     });
   });
 }

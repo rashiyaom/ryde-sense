@@ -1,6 +1,17 @@
+import 'dart:async';
+
+import 'package:drift/drift.dart' as drift;
+
+import 'dart:convert';
+
+import 'community_service.dart';
+import '../../camera/phone_evidence_importer.dart';
+
+import 'package:geolocator/geolocator.dart';
+
+import '../../core/config/supabase_config.dart';
+
 import 'package:flutter/material.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:latlong2/latlong.dart';
@@ -33,6 +44,8 @@ class _EventLibraryScreenState extends ConsumerState<EventLibraryScreen>
   String _filter = 'All';
   String _query = '';
   bool _syncingCrowdReports = false;
+  LatLng? _browseCenter;
+  Timer? _mapDebounce;
 
   @override
   void initState() {
@@ -46,6 +59,7 @@ class _EventLibraryScreenState extends ConsumerState<EventLibraryScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _mapDebounce?.cancel();
     _map.dispose();
     super.dispose();
   }
@@ -59,8 +73,11 @@ class _EventLibraryScreenState extends ConsumerState<EventLibraryScreen>
 
   Future<void> _syncCrowdReports({required bool showResult}) async {
     if (_syncingCrowdReports ||
-        Firebase.apps.isEmpty ||
-        FirebaseAuth.instance.currentUser == null) {
+        !SupabaseConfig.isConfigured ||
+        (SupabaseConfig.isConfigured
+                ? SupabaseConfig.client.auth.currentUser
+                : null) ==
+            null) {
       return;
     }
     setState(() => _syncingCrowdReports = true);
@@ -208,7 +225,7 @@ class _EventLibraryScreenState extends ConsumerState<EventLibraryScreen>
       builder: (context) => AlertDialog(
         title: const Text('Delete event?'),
         content: const Text(
-          'This removes the event and its future location alert. Trip sensor readings are retained.',
+          'This removes the event and its future location alert. Trip sensor readings are retained. Shared contributions are separate; use Withdraw under your community submissions to retract them.',
         ),
         actions: [
           TextButton(
@@ -236,8 +253,10 @@ class _EventLibraryScreenState extends ConsumerState<EventLibraryScreen>
 
   Future<void> _submitCommunityReport(ManagedEvent event) async {
     final reviewId = event.reviewId;
-    if (reviewId == null || Firebase.apps.isEmpty) return;
-    final driver = FirebaseAuth.instance.currentUser;
+    if (reviewId == null || !SupabaseConfig.isConfigured) return;
+    final driver = (SupabaseConfig.isConfigured
+        ? SupabaseConfig.client.auth.currentUser
+        : null);
     if (driver == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -257,6 +276,17 @@ class _EventLibraryScreenState extends ConsumerState<EventLibraryScreen>
       );
       return;
     }
+    final evidenceDb = ref.read(appDatabaseProvider);
+    final trip = await (evidenceDb.select(evidenceDb.trips)
+      ..where((t) => t.id.equals(review.tripId))).getSingleOrNull();
+    if (!mounted) return;
+    if (trip?.endTimeUtc == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('End the ride so all event photos can be saved before sharing.')));
+      return;
+    }
+    await reconcileTripPhotoContext(evidenceDb, review.tripId);
+    if (!mounted) return;
     final alreadyReported = await ref
         .read(crowdEventReportRepositoryProvider)
         .hasReportForReview(reviewId);
@@ -293,7 +323,7 @@ class _EventLibraryScreenState extends ConsumerState<EventLibraryScreen>
           'Share this confirmed road impact with RideSense for review? The exact location '
           '(${lat.toStringAsFixed(5)}, ${lon.toStringAsFixed(5)}), time, GPS accuracy, '
           'and sensor evidence will be sent under your driver account. It starts as a '
-          'candidate and will not appear as a verified hazard until corroborated.',
+          'private report. It becomes visible only when a second account confirms the same type within 25 metres.',
         ),
         actions: [
           TextButton(
@@ -308,22 +338,30 @@ class _EventLibraryScreenState extends ConsumerState<EventLibraryScreen>
       ),
     );
     if (consent != true || !mounted) return;
+    final sharePhotos = await _photoConsent(review.eventId);
+    if (!mounted) return;
 
     try {
       final repository = ref.read(crowdEventReportRepositoryProvider);
       final report = await repository.queue(
         CrowdEventReportDraft(
-          ownerUid: driver.uid,
+          ownerUid: driver.id,
           tripId: review.tripId,
           localReviewId: review.id,
           latitude: lat,
           longitude: lon,
           horizontalAccuracyM: accuracy,
           observedAtUtc: review.detectedAtUtc,
+          eventType: review.eventType,
           source: 'ml',
           evidenceKind: 'imu_impact',
           evidenceConfidence: review.confidence,
-          evidenceJson: review.sensorFeaturesJson,
+          evidenceJson: await buildCommunityEvidence(
+            ref.read(appDatabaseProvider),
+            review.eventId,
+            review.sensorFeaturesJson,
+            includePhotos: sharePhotos,
+          ),
           driverConfirmed: true,
           locationShareConsented: true,
         ),
@@ -366,23 +404,28 @@ class _EventLibraryScreenState extends ConsumerState<EventLibraryScreen>
 
   @override
   Widget build(BuildContext context) {
+    final community = ref.watch(communityServiceProvider);
+    final communityStatus = ref.watch(communityStatusProvider).value;
     final roads = ref.watch(roadEventsStreamProvider);
     final reviews = ref.watch(allLiveEventReviewsProvider);
     final records = ref.watch(allEventRecordsStreamProvider);
     final fix =
         ref.watch(_liveMapFixProvider).value ??
         ref.watch(locationServiceProvider).currentFix;
-    final viewport = fix == null
-        ? null
-        : (
-            latitude: (fix.latitude * 100).roundToDouble() / 100,
-            longitude: (fix.longitude * 100).roundToDouble() / 100,
-          );
-    final currentDriver = FirebaseAuth.instance.currentUser;
+    final queryCenter =
+        _browseCenter ??
+        LatLng(fix?.latitude ?? 20.5937, fix?.longitude ?? 78.9629);
+    final viewport = (
+      latitude: (queryCenter.latitude * 100).roundToDouble() / 100,
+      longitude: (queryCenter.longitude * 100).roundToDouble() / 100,
+    );
+    final currentDriver = (SupabaseConfig.isConfigured
+        ? SupabaseConfig.client.auth.currentUser
+        : null);
     final crowdReports = currentDriver == null
         ? const <CrowdEventReport>[]
         : ref
-                  .watch(crowdEventReportsForOwnerProvider(currentDriver.uid))
+                  .watch(crowdEventReportsForOwnerProvider(currentDriver.id))
                   .value ??
               const <CrowdEventReport>[];
     final queuedCrowdReports = crowdReports
@@ -396,7 +439,9 @@ class _EventLibraryScreenState extends ConsumerState<EventLibraryScreen>
     final shared = ref.watch(sharedRoadEventsProvider(viewport));
     final sharedEvents = shared.value ?? const [];
     final events = ManagedEvent.combine(
-      roads.value ?? [],
+      (roads.value ?? [])
+          .where((r) => !r.source.startsWith('community:'))
+          .toList(),
       reviews.value ?? [],
       records.value ?? [],
     );
@@ -424,7 +469,7 @@ class _EventLibraryScreenState extends ConsumerState<EventLibraryScreen>
       appBar: AppBar(
         title: const Text('All events'),
         actions: [
-          if (Firebase.apps.isNotEmpty)
+          if (SupabaseConfig.isConfigured)
             IconButton(
               tooltip: 'Sync community reports',
               onPressed: _syncingCrowdReports
@@ -451,11 +496,17 @@ class _EventLibraryScreenState extends ConsumerState<EventLibraryScreen>
       body: Column(
         children: [
           SizedBox(
-            height: 240,
+            height: 190,
             child: FlutterMap(
               mapController: _map,
               options: MapOptions(
                 initialCenter: center,
+                onPositionChanged: (camera, _) {
+                  _mapDebounce?.cancel();
+                  _mapDebounce = Timer(const Duration(milliseconds: 350), () {
+                    if (mounted) setState(() => _browseCenter = camera.center);
+                  });
+                },
                 initialZoom: points.isEmpty && fix == null ? 4 : 15,
               ),
               children: [
@@ -578,15 +629,71 @@ class _EventLibraryScreenState extends ConsumerState<EventLibraryScreen>
             const Text(
               'Some events could not be loaded. Reopen this page to retry.',
             ),
+          if (community != null)
+            SizedBox(
+              height: community.enabled ? 190 : 130,
+              child: SingleChildScrollView(
+                child: Column(
+                  children: [
+                    SwitchListTile(
+                      dense: true,
+                      title: const Text(
+                        'Share new confirmed events automatically',
+                      ),
+                      subtitle: const Text(
+                        'Sends location, time, sensor evidence. Private until two accounts agree.',
+                      ),
+                      value: community.enabled,
+                      onChanged: (value) async {
+                        await community.setEnabled(value);
+                        if (mounted) setState(() {});
+                      },
+                    ),
+                    if (community.enabled)
+                      SwitchListTile(
+                        dense: true,
+                        title: const Text(
+                          'Include photos in automatic reports',
+                        ),
+                        subtitle: const Text(
+                          'Upload up to 8 linked photos per report. Other riders see them only after verification. Turn off to keep future photos local.',
+                        ),
+                        value: community.photosEnabled,
+                        onChanged: (value) async {
+                          await community.setPhotosEnabled(value);
+                          if (mounted) setState(() {});
+                        },
+                      ),
+                    if (communityStatus != null)
+                      Text(
+                        communityStatus,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    TextButton.icon(
+                      onPressed: _markHere,
+                      icon: const Icon(Icons.add_location_alt),
+                      label: const Text('Mark a road event here'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           Text(
-            '${filtered.length} personal events · ${sharedEvents.length} community events within 10 km',
+            '${filtered.length} personal events · ${sharedEvents.length} community events within 10 km of map centre',
           ),
+          if (sharedEvents.isNotEmpty)
+            const Text(
+              'Long-press a community event to report it is no longer there.',
+            ),
           if (shared.hasError)
             const Text(
               'Community events could not be loaded. Check your connection and retry.',
             ),
-          if (fix == null && Firebase.apps.isNotEmpty)
-            const Text('Enable location to see nearby community events.'),
+          if (fix == null && SupabaseConfig.isConfigured)
+            const Text(
+              'Pan the map to explore verified community events, or enable location for nearby results.',
+            ),
           if (queuedCrowdReports.isNotEmpty)
             Card(
               child: ListTile(
@@ -624,6 +731,16 @@ class _EventLibraryScreenState extends ConsumerState<EventLibraryScreen>
                               dense: true,
                               contentPadding: EdgeInsets.zero,
                               title: Text(_crowdStatusLabel(report)),
+                              trailing: report.verificationStatus == 'withdrawn'
+                                  ? null
+                                  : TextButton(
+                                      onPressed: () async {
+                                        await community?.withdraw(
+                                          report.reportKey,
+                                        );
+                                      },
+                                      child: const Text('Withdraw'),
+                                    ),
                               subtitle: Text(
                                 report.lastSyncError ??
                                     'Observed ${report.observedAtUtc.toLocal()}',
@@ -676,11 +793,15 @@ class _EventLibraryScreenState extends ConsumerState<EventLibraryScreen>
                                 child: const Text('Show on map'),
                               ),
                               TextButton(
-                                onPressed: () => _edit(event),
+                                onPressed: event.source.startsWith('community:')
+                                    ? null
+                                    : () => _edit(event),
                                 child: const Text('Edit'),
                               ),
                               TextButton(
-                                onPressed: () => _delete(event),
+                                onPressed: event.source.startsWith('community:')
+                                    ? null
+                                    : () => _delete(event),
                                 child: const Text('Delete'),
                               ),
                               if (event.reviewId != null &&
@@ -702,10 +823,16 @@ class _EventLibraryScreenState extends ConsumerState<EventLibraryScreen>
                                   },
                                   child: const Text('Save for alerts'),
                                 ),
+                              if (event.reviewId == null &&
+                                  event.eventId != null &&
+                                  SupabaseConfig.isConfigured)
+                                TextButton(
+                                  onPressed: () => _submitRecorded(event),
+                                  child: const Text('Confirm and share event'),
+                                ),
                               if (event.reviewId != null &&
-                                  event.type == 'bump' &&
                                   event.status != 'Rejected' &&
-                                  Firebase.apps.isNotEmpty)
+                                  SupabaseConfig.isConfigured)
                                 TextButton.icon(
                                   onPressed: () =>
                                       _submitCommunityReport(event),
@@ -732,10 +859,15 @@ class _EventLibraryScreenState extends ConsumerState<EventLibraryScreen>
                             ? Colors.orange
                             : Colors.blueGrey,
                       ),
-                      title: Text('Community road impact · ${event.status}'),
+                      title: Text(
+                        'Community ${event.eventType} · ${event.status}',
+                      ),
                       subtitle: Text(
                         '${event.independentDriverCount} independent drivers · last seen ${event.lastObservedAt.toLocal()}\n${event.latitude.toStringAsFixed(5)}, ${event.longitude.toStringAsFixed(5)}',
                       ),
+
+                      onTap: () => _showEvidence(event.id),
+                      onLongPress: () => _reportAbsent(event.id),
                       isThreeLine: true,
                       trailing: IconButton(
                         tooltip: 'Show community event on map',
@@ -758,12 +890,382 @@ class _EventLibraryScreenState extends ConsumerState<EventLibraryScreen>
     );
   }
 
+  Future<bool> _photoConsent(int? eventId) async {
+    if (eventId == null) return false;
+    final db = ref.read(appDatabaseProvider);
+    final photos = await (db.select(
+      db.cameraCaptures,
+    )..where((p) => p.linkedEventId.equals(eventId))).get();
+    if (photos.isEmpty || !mounted) return false;
+    return await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Include event photos?'),
+            content: const Text(
+              'Upload up to eight linked photos to RideSense? They stay private until two accounts verify this hazard, then other signed-in riders can view them. Photos may contain people or vehicle plates.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Keep photos local'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Upload photos'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+
+  Future<void> _showEvidence(String id) async {
+    try {
+      final groups = await SupabaseConfig.client
+          .rpc('community_evidence', params: {'target': id})
+          .timeout(const Duration(seconds: 15));
+      final photos = <({String url, String label})>[];
+      for (final group in groups as List) {
+        if (group is! List) continue;
+        for (final raw in group.take(8)) {
+          if (photos.length >= 24) break;
+          final photo = raw as Map;
+          final path = photo['path'];
+          if (path is String) {
+            try {
+              final url = await SupabaseConfig.client.storage
+                  .from('community-evidence')
+                  .createSignedUrl(path, 60);
+              photos.add((
+                url: url,
+                label:
+                    '${photo['phase'] ?? 'Photo'} • ${photo['capturedAt'] ?? ''}',
+              ));
+            } catch (_) {
+              /* A submitted photo may still be uploading. */
+            }
+          }
+        }
+      }
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => Scaffold(
+            appBar: AppBar(title: const Text('Community photos')),
+            body: photos.isEmpty
+                ? const Center(
+                    child: Text('No shared photos are available yet.'),
+                  )
+                : ListView(
+                    children: photos
+                        .map(
+                          (p) => Column(
+                            children: [
+                              Text(p.label),
+                              InteractiveViewer(
+                                child: Image.network(
+                                  p.url,
+                                  errorBuilder: (_, _, _) => const Text(
+                                    'Photo unavailable; reopen to refresh access',
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                        .toList(),
+                  ),
+          ),
+        ),
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not load photos: $error')),
+        );
+      }
+    }
+  }
+
+  Future<void> _submitRecorded(ManagedEvent event) async {
+    try {
+      final db = ref.read(appDatabaseProvider);
+      final record = await (db.select(
+        db.eventRecords,
+      )..where((r) => r.id.equals(event.eventId!))).getSingle();
+      if (record.startGpsLat == null ||
+          record.startGpsLng == null ||
+          record.tripId == null) {
+        throw StateError(
+          'This event has no recorded GPS fix. Use Mark a road event here at the location.',
+        );
+      }
+      final fixes =
+          await (db.select(db.locationReadings)..where(
+                (r) =>
+                    r.tripId.equals(record.tripId!) &
+                    r.timestampUtc.isBiggerOrEqualValue(
+                      record.startTimestamp.subtract(
+                        const Duration(seconds: 10),
+                      ),
+                    ) &
+                    r.timestampUtc.isSmallerOrEqualValue(
+                      record.startTimestamp.add(const Duration(seconds: 10)),
+                    ),
+              ))
+              .get();
+      final valid =
+          fixes
+              .where(
+                (r) =>
+                    r.gpsAccuracyM != null &&
+                    r.gpsAccuracyM! > 0 &&
+                    r.gpsAccuracyM! <= 15,
+              )
+              .toList()
+            ..sort(
+              (a, b) => a.timestampUtc
+                  .difference(record.startTimestamp)
+                  .abs()
+                  .compareTo(
+                    b.timestampUtc.difference(record.startTimestamp).abs(),
+                  ),
+            );
+      if (valid.isEmpty) {
+        throw StateError(
+          'No precise GPS measurement was recorded for this event.',
+        );
+      }
+      if (!mounted) return;
+      final consent = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Confirm and share this event?'),
+          content: const Text(
+            'Confirm that you actually observed this road condition. A GPS prediction alone is not evidence. Share its recorded location and time? You can choose whether to include photos next. It stays private until another account agrees.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Yes, observed and share'),
+            ),
+          ],
+        ),
+      );
+      if (consent != true) return;
+      final sharePhotos = await _photoConsent(record.id);
+      if (!mounted) return;
+      final uid = SupabaseConfig.client.auth.currentUser?.id;
+      if (uid == null) throw StateError('Sign in first');
+      await ref
+          .read(crowdEventReportRepositoryProvider)
+          .queue(
+            CrowdEventReportDraft(
+              ownerUid: uid,
+              eventType: record.eventType,
+              localReviewId: -record.id,
+              tripId: record.tripId,
+              latitude: record.startGpsLat!,
+              longitude: record.startGpsLng!,
+              horizontalAccuracyM: valid.first.gpsAccuracyM!,
+              observedAtUtc: record.startTimestamp,
+              source: 'camera',
+              evidenceKind: 'rider_confirmed_context',
+              evidenceJson: await buildCommunityEvidence(
+                db,
+                record.id,
+                jsonEncode({'riderConfirmed': true}),
+                includePhotos: sharePhotos,
+              ),
+              driverConfirmed: true,
+              locationShareConsented: true,
+            ),
+          );
+      await ref.read(communityServiceProvider)?.run();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Confirmed observation saved for community sync.'),
+          ),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$error')));
+      }
+    }
+  }
+
+  Future<Position> _precisePosition() async {
+    var permission = await Geolocator.checkPermission();
+    if (permission == LocationPermission.denied) {
+      permission = await Geolocator.requestPermission();
+    }
+    if (permission == LocationPermission.denied ||
+        permission == LocationPermission.deniedForever) {
+      throw StateError('Location permission is required');
+    }
+    final position = await Geolocator.getCurrentPosition(
+      locationSettings: const LocationSettings(
+        accuracy: LocationAccuracy.high,
+        timeLimit: Duration(seconds: 15),
+      ),
+    );
+    if (position.accuracy <= 0 || position.accuracy > 15) {
+      throw StateError('Wait for GPS accuracy of 15 metres or better');
+    }
+    return position;
+  }
+
+  Future<void> _markHere() async {
+    var kind = 'bump';
+    final agreed = await showDialog<bool>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setLocal) => AlertDialog(
+          title: const Text('Confirm a road event here'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Only mark a condition you observed here. Your current GPS location and time will be shared privately; two accounts must agree before it appears globally.',
+              ),
+              DropdownButton<String>(
+                value: kind,
+                items:
+                    const [
+                          'bump',
+                          'pothole',
+                          'hazard',
+                          'turn',
+                          'braking',
+                          'acceleration',
+                        ]
+                        .map((v) => DropdownMenuItem(value: v, child: Text(v)))
+                        .toList(),
+                onChanged: (v) => setLocal(() => kind = v!),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Yes, mark and share'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (agreed != true) return;
+    try {
+      final fix = await _precisePosition();
+      final user = SupabaseConfig.client.auth.currentUser;
+      if (user == null) throw StateError('Sign in first');
+      await ref
+          .read(crowdEventReportRepositoryProvider)
+          .queue(
+            CrowdEventReportDraft(
+              ownerUid: user.id,
+              eventType: kind,
+              latitude: fix.latitude,
+              longitude: fix.longitude,
+              horizontalAccuracyM: fix.accuracy,
+              headingDeg:
+                  fix.heading >= 0 && fix.heading < 360 && fix.speed > 1.5
+                  ? fix.heading
+                  : null,
+              observedAtUtc: fix.timestamp.toUtc(),
+              source: 'manual',
+              evidenceKind: 'rider_observation',
+              driverConfirmed: true,
+              locationShareConsented: true,
+            ),
+          );
+      await ref.read(communityServiceProvider)?.run();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Observation saved. It stays private until a second contributor confirms it.',
+            ),
+          ),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$error')));
+      }
+    }
+  }
+
+  Future<void> _reportAbsent(String id) async {
+    final agreed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Hazard no longer here?'),
+        content: const Text(
+          'Confirm only after checking this location. Two different accounts reporting absence hide it from the shared map.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Confirm absence'),
+          ),
+        ],
+      ),
+    );
+    if (agreed != true) return;
+    try {
+      final fix = await _precisePosition();
+      await SupabaseConfig.client
+          .rpc(
+            'report_hazard_absent',
+            params: {
+              'target': id,
+              'lat': fix.latitude,
+              'lon': fix.longitude,
+              'accuracy': fix.accuracy,
+            },
+          )
+          .timeout(const Duration(seconds: 15));
+      await ref.read(communityServiceProvider)?.run();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Absence report recorded.')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Not submitted: $error')));
+      }
+    }
+  }
+
   String _crowdStatusLabel(CrowdEventReport report) {
     if (report.syncStatus != 'uploaded') {
       return 'Upload ${report.syncStatus}';
     }
     return switch (report.verificationStatus) {
-      'candidate' => 'Uploaded · awaiting server processing',
+      'candidate' =>
+        report.cloudEventId == null
+            ? 'Uploaded · processing'
+            : 'Private · waiting for a second contributor',
+      'withdrawn' => 'Contribution withdrawn',
       'corroborated' => 'Corroborated by multiple drivers',
       'verified' => 'Verified by the current contribution threshold',
       'rejected' => 'Rejected by server validation',

@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-import '../../location/geo_math.dart';
+import '../location/geo_math.dart';
 
 /// The kinds of road events the predictive pre-alert system understands.
 enum RoadEventKind {
@@ -15,6 +15,7 @@ enum RoadEventKind {
   /// onto the canonical kinds used by the pre-alert system.
   static RoadEventKind fromString(String? raw) {
     final v = (raw ?? '').toLowerCase();
+    if (v == 'road_impact' || v == 'acceleration') return RoadEventKind.hazard;
     if (v.contains('pothole')) return RoadEventKind.pothole;
     if (v.contains('bump') || v.contains('speedbump') || v.contains('speed_bump')) {
       return RoadEventKind.bump;

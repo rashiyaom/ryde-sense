@@ -84,7 +84,7 @@ abstract class ExportRepository {
     required ExportMode mode,
   });
 
-  /// Build the ordered manifest for durable USB camera JPEG captures.
+  /// Build the ordered manifest for durable camera JPEG captures.
   Future<String> buildCameraCaptureCsvExport({
     DateTime? startUtc,
     DateTime? endUtc,

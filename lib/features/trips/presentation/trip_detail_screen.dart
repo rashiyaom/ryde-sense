@@ -159,6 +159,11 @@ class _TripDetailScreenState extends ConsumerState<TripDetailScreen> {
                     ],
                   ),
                   const SizedBox(height: 14),
+                  Text(trip.driverScore == null
+                      ? 'Experimental safety score: insufficient data or pending reviews'
+                      : 'Experimental safety score: ${trip.driverScore!.toStringAsFixed(1)} / 10'),
+                  const Text('Research heuristic, not a validated safety rating. Based on confirmed harsh behaviour per kilometre; bumps are not penalised.'),
+                  const SizedBox(height: 14),
                   Row(
                     children: [
                       Expanded(

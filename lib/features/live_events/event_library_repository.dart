@@ -65,6 +65,12 @@ class EventLibraryRepository {
       if (record?.status == 'active') throw StateError('Stop recording this event before editing it.');
     }
     if (event.reviewId != null) {
+      final old = await (db.select(db.liveEventReviews)..where((r) => r.id.equals(event.reviewId!))).getSingle();
+      final locationChanged = old.latitude != latitude || old.longitude != longitude;
+      if (locationChanged) {
+        await (db.update(db.liveEventReviews)..where((r) => r.id.equals(event.reviewId!)))
+          .write(const LiveEventReviewsCompanion(gpsAccuracyM: Value(null)));
+      }
       await (db.update(db.liveEventReviews)..where((t) => t.id.equals(event.reviewId!))).write(
         LiveEventReviewsCompanion(eventType: Value(type), latitude: Value(latitude),
           longitude: Value(longitude), feedback: Value(feedback)));

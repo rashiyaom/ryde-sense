@@ -40,7 +40,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 19;
+  int get schemaVersion => 20;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -258,6 +258,11 @@ class AppDatabase extends _$AppDatabase {
         if (!names.contains('gps_accuracy_m')) {
           await m.addColumn(liveEventReviews, liveEventReviews.gpsAccuracyM);
         }
+      }
+      if (from < 20) {
+        // Old scores used incompatible 10..100 formulas including road bumps.
+        // Derived scores can be recalculated; preserve every underlying ride.
+        await customStatement('UPDATE trips SET driver_score = NULL');
       }
     },
     beforeOpen: (details) async {

@@ -1,8 +1,12 @@
+import 'features/live_events/community_service.dart';
+import 'dart:async';
 import 'dart:ui';
 
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_core/firebase_core.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import 'core/config/supabase_config.dart';
+import 'data/repositories/supabase_user_profile_repository.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,7 +19,7 @@ import 'features/devices/presentation/devices_screen.dart';
 import 'features/events/presentation/events_screen.dart';
 import 'features/camera/presentation/camera_capture_screen.dart';
 import 'features/export/presentation/export_screen.dart';
-import 'features/auth/phone_otp_sign_in_screen.dart';
+import 'features/auth/email_sign_in_screen.dart';
 import 'features/auth/profile_setup_screen.dart';
 import 'features/auth/account_settings_screen.dart';
 import 'providers/db_providers.dart';
@@ -26,6 +30,8 @@ import 'providers/pre_alert_providers.dart';
 import 'data/services/live_ml_inference_service.dart';
 import 'voice/handsfree_session_service.dart';
 
+final _navigatorKey = GlobalKey<NavigatorState>();
+
 class RideSensorCaptureApp extends StatelessWidget {
   const RideSensorCaptureApp({super.key});
 
@@ -33,37 +39,98 @@ class RideSensorCaptureApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return ProviderScope(
       child: MaterialApp(
+        navigatorKey: _navigatorKey,
         title: 'Ride Sensor Capture',
         debugShowCheckedModeBanner: false,
         theme: buildAppTheme(),
-        home: const FirebaseAuthGate(),
+        home: const SupabaseAuthGate(),
       ),
     );
   }
 }
 
-/// Requires phone sign-in on Firebase-enabled Android builds. Desktop widget
-/// tests and platforms without Firebase options continue in local-only mode.
-class FirebaseAuthGate extends StatelessWidget {
-  const FirebaseAuthGate({super.key});
+/// Email authentication and participant profile onboarding.
+class SupabaseAuthGate extends StatefulWidget {
+  const SupabaseAuthGate({super.key});
+
+  @override
+  State<SupabaseAuthGate> createState() => _SupabaseAuthGateState();
+}
+
+class _SupabaseAuthGateState extends State<SupabaseAuthGate> {
+  StreamSubscription<AuthState>? _subscription;
+  User? _user;
+  bool _recovering = false;
+  String? _authError;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!SupabaseConfig.isConfigured) return;
+    _user = SupabaseConfig.client.auth.currentUser;
+    _recovering = SupabaseConfig.recoveryPending;
+    _subscription = SupabaseConfig.client.auth.onAuthStateChange.listen(
+      (state) {
+        if (!mounted) return;
+        setState(() {
+          _user = state.session?.user;
+          _authError = null;
+          if (state.event == AuthChangeEvent.passwordRecovery) {
+            _recovering = true;
+          }
+          if (_user == null) _recovering = false;
+        });
+        if (_user == null || _recovering) {
+          _navigatorKey.currentState?.popUntil((route) => route.isFirst);
+        }
+      },
+      onError: (Object error) {
+        if (mounted) {
+          setState(
+            () => _authError = 'Could not restore your session. Check your connection and try again.',
+          );
+        }
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _subscription?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    if (Firebase.apps.isEmpty) return const MainNavigationShell();
-    return StreamBuilder<User?>(
-      stream: FirebaseAuth.instance.authStateChanges(),
-      builder: (context, snapshot) {
-        if (snapshot.hasError) return const PhoneOtpSignInScreen();
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Scaffold(
-            body: Center(child: CircularProgressIndicator()),
-          );
-        }
-        final user = snapshot.data;
-        if (user == null) return const PhoneOtpSignInScreen();
-        return UserProfileGate(user: user);
-      },
-    );
+    if (!SupabaseConfig.isConfigured) {
+      return const Scaffold(
+        body: Center(
+          child: Text(
+            'Set SUPABASE_URL and SUPABASE_ANON_KEY to connect RideSense.',
+          ),
+        ),
+      );
+    }
+    if (_authError != null) {
+      return Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(_authError!),
+              TextButton(
+                onPressed: () => setState(() => _authError = null),
+                child: const Text('Retry'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (_recovering && _user != null) return const ResetPasswordScreen();
+    final user = _user;
+    if (user == null) return const EmailSignInScreen();
+    return UserProfileGate(key: ValueKey(user.id), user: user);
   }
 }
 
@@ -77,57 +144,52 @@ class UserProfileGate extends StatefulWidget {
 }
 
 class _UserProfileGateState extends State<UserProfileGate> {
-  late Stream<DocumentSnapshot<Map<String, dynamic>>> _profileStream;
+  late Future<Map<String, dynamic>?> _profileFuture;
 
   @override
   void initState() {
     super.initState();
-    _resetStream();
+    _reloadProfile();
   }
 
-  void _resetStream() {
-    _profileStream = FirebaseFirestore.instance
-        .collection('userProfiles')
-        .doc(widget.user.uid)
-        .snapshots();
+  void _reloadProfile() {
+    _profileFuture = SupabaseUserProfileRepository().getCurrentProfile();
   }
 
   @override
-  Widget build(BuildContext context) =>
-      StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-        stream: _profileStream,
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return Scaffold(
-              body: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Text('Could not load your account profile.'),
-                    const SizedBox(height: 12),
-                    FilledButton(
-                      onPressed: () => setState(_resetStream),
-                      child: const Text('Retry'),
-                    ),
-                    TextButton(
-                      onPressed: FirebaseAuth.instance.signOut,
-                      child: const Text('Sign out'),
-                    ),
-                  ],
+  Widget build(BuildContext context) => FutureBuilder<Map<String, dynamic>?>(
+    future: _profileFuture,
+    builder: (context, snapshot) {
+      if (snapshot.hasError) {
+        return Scaffold(
+          body: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Could not load your account profile.'),
+                const SizedBox(height: 12),
+                FilledButton(
+                  onPressed: () => setState(_reloadProfile),
+                  child: const Text('Retry'),
                 ),
-              ),
-            );
-          }
-          if (snapshot.connectionState == ConnectionState.waiting ||
-              snapshot.data == null) {
-            return const Scaffold(
-              body: Center(child: CircularProgressIndicator()),
-            );
-          }
-          if (!snapshot.data!.exists) return const ProfileSetupScreen();
-          return const MainNavigationShell();
-        },
-      );
+                TextButton(
+                  onPressed: SupabaseConfig.client.auth.signOut,
+                  child: const Text('Sign out'),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+      if (snapshot.connectionState == ConnectionState.waiting) {
+        return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      }
+      if (snapshot.data == null) {
+        return ProfileSetupScreen(onSaved: () => setState(_reloadProfile));
+      }
+      return const MainNavigationShell();
+    },
+  );
 }
 
 class MainNavigationShell extends ConsumerStatefulWidget {
@@ -190,6 +252,7 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell> {
   Widget build(BuildContext context) {
     // Keep BLE-to-DB stream bridge active globally across all navigation tabs
     ref.watch(bleToDbBridgeProvider);
+    ref.watch(communityServiceProvider);
     // Keep Watch Companion synchronization bridge active globally
     ref.watch(watchSyncServiceProvider);
     // Keep the predictive pre-alert engine alive (GPS -> spoken warning)
@@ -215,7 +278,7 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell> {
           // Screen contents with bottom padding for the floating dock
           IndexedStack(index: _currentIndex, children: _screens),
 
-          if (Firebase.apps.isNotEmpty)
+          if (SupabaseConfig.isConfigured)
             Positioned(
               top: MediaQuery.of(context).padding.top + 6,
               right: 10,
@@ -272,12 +335,12 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell> {
   }
 
   Future<void> _showAccountDialog(BuildContext context) async {
-    final user = FirebaseAuth.instance.currentUser;
+    final user = SupabaseConfig.client.auth.currentUser;
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Driver account'),
-        content: Text(user?.phoneNumber ?? 'Signed in driver'),
+        content: Text(user?.email ?? 'Signed in driver'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
@@ -297,7 +360,7 @@ class _MainNavigationShellState extends ConsumerState<MainNavigationShell> {
           FilledButton.tonal(
             onPressed: () async {
               Navigator.pop(dialogContext);
-              await FirebaseAuth.instance.signOut();
+              await SupabaseConfig.client.auth.signOut();
             },
             child: const Text('Sign out'),
           ),

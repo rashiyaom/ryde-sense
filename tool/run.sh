@@ -17,10 +17,10 @@ cd "$REPO_ROOT"
 ENV_FILE=".env"
 if [[ ! -f "$ENV_FILE" ]]; then
   echo "⚠️  $ENV_FILE not found — continuing without it."
-  echo "   Copy .env.example to .env and add your GROQ_API_KEY."
-  echo "   The app stays fully functional: the feedback analyzer falls back"
-  echo "   to the offline heuristic evaluator when no key is present."
+  echo "   Copy .env.example to .env and add your Supabase URL and public key."
+  echo "   Account access requires Supabase configuration."
   echo
+  if [[ $# -eq 0 || "$1" == --* ]]; then set -- run "$@"; fi
   exec flutter "$@"
 fi
 
@@ -38,16 +38,19 @@ while IFS='=' read -r key value || [[ -n "${key// /}" ]]; do
   value="${value%\'}"; value="${value#\'}"
 
   case "$key" in
-    GROQ_API_KEY|GROQ_MODEL|GROQ_BASE_URL)
+    GROQ_API_KEY|GROQ_MODEL|GROQ_BASE_URL|SUPABASE_URL|SUPABASE_ANON_KEY|SUPABASE_PHONE_VERIFICATION_ENABLED)
       DEFINES+=("--dart-define=$key=$value")
       ;;
   esac
 done < "$ENV_FILE"
 
 if [[ ${#DEFINES[@]} -eq 0 ]]; then
-  echo "⚠️  No GROQ_* entries found in $ENV_FILE — continuing without them."
+  echo "⚠️  No supported entries found in $ENV_FILE — continuing without them."
+  if [[ $# -eq 0 || "$1" == --* ]]; then set -- run "$@"; fi
   exec flutter "$@"
 fi
 
 echo "🔑 Loaded ${#DEFINES[@]} dart-define(s) from $ENV_FILE"
-exec flutter "${DEFINES[@]}" "$@"
+if [[ $# -eq 0 || "$1" == --* ]]; then set -- run "$@"; fi
+# Build defines belong after the build subcommand, not before `flutter` commands.
+exec flutter "$@" "${DEFINES[@]}"

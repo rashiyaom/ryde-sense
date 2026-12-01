@@ -227,6 +227,18 @@ void main() {
     expect(lines[1], contains('dev-watch-1'));
   });
 
+  test('missing fusion outputs and device clocks remain blank in per-sensor export', () async {
+    final sheets = await repo.buildPerSensorCsvExports(mode: ExportMode.fullRawSession);
+    final lines = sheets['dev-watch-1']!.trim().split('\n');
+    final header = lines.first.split(',');
+    final row = lines[1].split(',');
+    for (final name in ['quat_w', 'linear_accel_x', 'timestamp_monotonic_micros']) {
+      expect(row[header.indexOf(name)], '', reason: name);
+    }
+    expect(header.last, 'timestamp_basis');
+    expect(row.last, 'phone_receive_time');
+  });
+
   test('exportTripCsv and exportTripJson produce complete journey datasets with GPS route points', () async {
     final now = DateTime.now().toUtc();
     final tripId = await db

@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../features/live_events/trip_event_totals.dart';
 import 'dart:math' as math;
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -220,15 +221,6 @@ class TripController extends StateNotifier<TripState> {
     // 4. Night driving percentage (default 19:00 - 06:00)
     final nightDrivingPct = _calculateNightDrivingPct(start, now);
 
-    // 5. Driver score calculation (baseline 100, penalized by harsh events/km)
-    double score = 100.0;
-    if (totalDistKm > 0.1) {
-      final penaltyPerKm = (harshBrakeCount * 3.0 + harshTurnCount * 2.0 + bumpCount * 1.0) / totalDistKm;
-      score = math.max(10.0, 100.0 - penaltyPerKm * 5.0);
-    } else {
-      score = 95.0;
-    }
-
     // Update Trips table
     await (db.update(db.trips)..where((t) => t.id.equals(tripId))).write(
       TripsCompanion(
@@ -247,10 +239,11 @@ class TripController extends StateNotifier<TripState> {
         maxHr: Value(maxHr),
         hrSpikeConfirmedRatio: Value(hrSpikeConfirmedRatio),
         nightDrivingPct: Value(nightDrivingPct),
-        driverScore: Value(score),
+        driverScore: const Value(null),
       ),
     );
 
+    await refreshTripEventTotals(db, tripId);
     state = const TripState();
 
     return (db.select(db.trips)..where((t) => t.id.equals(tripId))).getSingleOrNull();

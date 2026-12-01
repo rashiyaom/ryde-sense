@@ -1,7 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/repositories/crowd_event_report_repository.dart';
-import '../../data/repositories/firebase_crowd_event_sync_service.dart';
+import '../../data/repositories/supabase_crowd_event_sync_service.dart';
 import '../../data/local_db/database.dart';
 import '../../providers/db_providers.dart';
 import 'live_event_repository.dart';
@@ -29,7 +29,7 @@ final crowdEventReportsForOwnerProvider = StreamProvider.family((
   return ref.watch(crowdEventReportRepositoryProvider).watchForOwner(ownerUid);
 });
 final crowdEventSyncServiceProvider = Provider(
-  (ref) => FirebaseCrowdEventSyncService(
+  (ref) => SupabaseCrowdEventSyncService(
     local: ref.watch(crowdEventReportRepositoryProvider),
   ),
 );

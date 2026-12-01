@@ -97,7 +97,7 @@ flowchart TB
 * **Predictive Pre-Alert Warnings**: Learns geo-tagged road hazards and speaks a voice warning *before* the rider reaches them, with the distance, the time-to-event and the recommended speed computed from GPS and ground speed.
 * **Post-Event Feedback Learning Loop**: Prompts the rider for feedback after every event, transcribes the answer (voice or text) and scores the warning with an LLM — the resulting insights are compiled into the exported report.
 * **Embedded AI Camera Server**: Built-in HTTP server (`Shelf`) listening for real-time edge vision detections from microcontrollers or Raspberry Pi over local Wi-Fi.
-* **USB-C UVC Camera Capture**: Live DFRobot DFR1154/OV3660 preview, manual and incident-triggered JPEG capture, app-owned file storage, and ordered SQLite trip/event mapping.
+* **Android Phone Camera Evidence**: Front/rear camera selection, GPS-triggered before/after bursts, foreground-service capture while minimized or locked, and event-linked local photo review. See [camera setup](docs/ANDROID_PHONE_CAMERA.md).
 * **High-Performance 60 FPS Telemetry**: Optimized `FlChart` waveforms isolated with `RepaintBoundary` and zero animation duration to eliminate UI jank.
 * **Direct ML Dataset Export**: Exports time-aligned telemetry with active event labels into structured JSON and CSV formats.
 
@@ -238,7 +238,7 @@ The app runs an internal HTTP server accessible on the phone's local network at 
 
 ## 🗄️ Database Schema & Persistence Pipeline
 
-### `camera_captures` Table (USB-C image manifest)
+### `camera_captures` Table (event photo manifest)
 
 JPEG bytes are stored below the app documents directory in ordered trip/day
 folders. SQLite stores the durable manifest: device ID, monotonic sequence
@@ -246,9 +246,10 @@ number, UTC capture/receive times, trip ID, event ID, trigger source, file
 path, dimensions, byte length, and SHA-256. Trip exports include both the
 manifest and the original JPEG files.
 
-Connect the flashed DFR1154 from the app's **Camera** tab with a data-capable
-USB-C OTG cable. The firmware and recovery guide are in
-`../camera_firmware/README.md`.
+On Android, start a ride, open **Camera**, choose front or rear, and enable ride
+photos. Known GPS hazards trigger a target of four frames before and four after
+the estimated crossing. Tap an event to inspect its photo groups. See
+[behavior, limitations, and device checks](docs/ANDROID_PHONE_CAMERA.md).
 
 All tables are managed by **Drift** backed by SQLite in **Write-Ahead Logging (WAL)** mode.
 
@@ -370,13 +371,14 @@ All tables are managed by **Drift** backed by SQLite in **Write-Ahead Logging (W
 ## 🚀 Running the Application
 
 ### Running on a Connected Android / iOS Device
+Configure Supabase using [the setup guide](docs/SUPABASE_SETUP.md), then:
 ```bash
-flutter run
+./tool/run.sh
 ```
 
 ### Running with Release Performance Mode
 ```bash
-flutter run --release
+./tool/run.sh --release
 ```
 
 ### Running with the Groq LLM Evaluator
@@ -421,17 +423,10 @@ flutter config --jdk-dir=/opt/homebrew/opt/openjdk@17
 flutter build apk --debug
 ```
 
-Run the Firestore security-rules tests from `functions/`:
-
-```bash
-cd functions
-npm ci
-npm run test:rules
-```
-
-The Firestore rules emulator requires Java 21, which was removed from this host at the user's request. See [the validation record](docs/audit/OLD_FEATURE_VALIDATION_2026-11-08.md) for previous results and research accuracy limits.
-
-The downloadable pilot APK is a debug build in `releases/`. The live Firebase project still needs the crowd-processing Cloud Function and Firestore index deployed before server-processed crowd reports can complete.
+Cloud accounts, participant profiles, crowd reports, and shared hazards use Supabase.
+Email confirmation and recovery are delivered through Brevo SMTP configured in Supabase Auth.
+See [Supabase and Brevo setup](docs/SUPABASE_SETUP.md) before running the mobile app.
+Existing APKs are historical builds and do not include this migration; rebuild after configuration.
 
 ---
 

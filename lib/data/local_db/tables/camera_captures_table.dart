@@ -3,7 +3,7 @@ import 'package:drift/drift.dart';
 import 'event_records_table.dart';
 import 'trips_table.dart';
 
-/// Durable manifest for JPEGs captured from a connected UVC camera.
+/// Durable manifest for JPEGs captured by ride cameras.
 ///
 /// Image bytes live in app-owned storage. These rows keep every image ordered
 /// and joined to the ride and incident that were active when it was captured.

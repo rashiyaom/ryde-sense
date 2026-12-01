@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'event_evidence_query.dart';
 
 import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
@@ -10,7 +11,7 @@ import '../data/repositories/sensor_repository.dart';
 
 const int kCaptureEventLinkWindowSeconds = 10;
 
-/// Saves UVC JPEGs and their ordered trip/event manifest as one operation.
+/// Saves camera JPEGs and their ordered trip/event manifest as one operation.
 class CameraCaptureRepository {
   CameraCaptureRepository(this._db, this._sensorRepo, {this._storageRoot});
 
@@ -26,7 +27,16 @@ class CameraCaptureRepository {
     required int height,
     DateTime? capturedAtUtc,
     String trigger = 'manual',
+    int? linkedTripId,
+    int? linkedEventId,
+    String? stableCaptureKey,
   }) async {
+    if (stableCaptureKey != null) {
+      final existing = await (_db.select(
+        _db.cameraCaptures,
+      )..where((t) => t.captureKey.equals(stableCaptureKey))).getSingleOrNull();
+      if (existing != null) return existing;
+    }
     if (bytes.length < 4 ||
         bytes[0] != 0xff ||
         bytes[1] != 0xd8 ||
@@ -45,9 +55,19 @@ class CameraCaptureRepository {
     final received = DateTime.now().toUtc();
     final normalizedDeviceId = deviceId.trim();
     final sequenceNo = await _nextSequence(normalizedDeviceId);
-    final tripId = _sensorRepo.activeTripId;
-    final eventId = await _resolveLinkedEventId(captured, tripId);
+    final tripId = linkedTripId ?? _sensorRepo.activeTripId;
+    final eventId =
+        linkedEventId ?? await _resolveLinkedEventId(captured, tripId);
+    if (linkedEventId != null) {
+      final event = await (_db.select(
+        _db.eventRecords,
+      )..where((t) => t.id.equals(linkedEventId))).getSingleOrNull();
+      if (event == null || event.tripId != tripId) {
+        throw StateError('Photo event must belong to its recorded trip');
+      }
+    }
     final captureKey =
+        stableCaptureKey ??
         '$normalizedDeviceId:$sequenceNo:${captured.microsecondsSinceEpoch}';
 
     final root =
@@ -162,13 +182,7 @@ class CameraCaptureRepository {
   }
 
   Stream<List<CameraCapture>> watchForEvent(int eventId) {
-    return (_db.select(_db.cameraCaptures)
-          ..where((t) => t.linkedEventId.equals(eventId))
-          ..orderBy([
-            (t) => OrderingTerm.asc(t.capturedAtUtc),
-            (t) => OrderingTerm.asc(t.sequenceNo),
-          ]))
-        .watch();
+    return eventEvidenceQuery(_db, eventId).watch();
   }
 
   Stream<List<CameraCapture>> watchForTrip(int tripId) {

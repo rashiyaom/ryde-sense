@@ -1,8 +1,12 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../../core/config/supabase_config.dart';
+import '../../data/repositories/supabase_user_profile_repository.dart';
+
 import 'package:flutter/material.dart';
 
 import '../../core/theme/app_theme.dart';
+import 'phone_verification_screen.dart';
 
 class AccountSettingsScreen extends StatefulWidget {
   const AccountSettingsScreen({super.key});
@@ -26,7 +30,7 @@ class _AccountSettingsScreenState extends State<AccountSettingsScreen> {
   }
 
   Future<void> _changePassword() async {
-    final user = FirebaseAuth.instance.currentUser;
+    final user = SupabaseConfig.client.auth.currentUser;
     final email = user?.email;
     if (user == null || email == null) {
       _showMessage(
@@ -47,28 +51,27 @@ class _AccountSettingsScreenState extends State<AccountSettingsScreen> {
       _message = null;
     });
     try {
-      await user.reauthenticateWithCredential(
-        EmailAuthProvider.credential(
-          email: email,
-          password: _currentPassword.text,
-        ),
+      await SupabaseConfig.client.auth.signInWithPassword(
+        email: email,
+        password: _currentPassword.text,
       );
-      await user.updatePassword(_newPassword.text);
+      await SupabaseConfig.client.auth.updateUser(
+        UserAttributes(password: _newPassword.text),
+      );
       _currentPassword.clear();
       _newPassword.clear();
       _showMessage('Password changed.');
-    } on FirebaseAuthException catch (error) {
-      _showMessage(
-        error.message ?? 'Could not change the password.',
-        error: true,
-      );
+    } on AuthException catch (error) {
+      _showMessage(error.message, error: true);
+    } catch (_) {
+      _showMessage('Could not connect. Please try again.', error: true);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _resetPassword() async {
-    final email = FirebaseAuth.instance.currentUser?.email;
+    final email = SupabaseConfig.client.auth.currentUser?.email;
     if (email == null) {
       _showMessage('This account has no recovery email.', error: true);
       return;
@@ -78,13 +81,15 @@ class _AccountSettingsScreenState extends State<AccountSettingsScreen> {
       _message = null;
     });
     try {
-      await FirebaseAuth.instance.sendPasswordResetEmail(email: email);
-      _showMessage('Password reset email sent to $email.');
-    } on FirebaseAuthException catch (error) {
-      _showMessage(
-        error.message ?? 'Could not send a reset email.',
-        error: true,
+      await SupabaseConfig.client.auth.resetPasswordForEmail(
+        email,
+        redirectTo: SupabaseConfig.authRedirectUrl,
       );
+      _showMessage('Password reset email sent to $email.');
+    } on AuthException catch (error) {
+      _showMessage(error.message, error: true);
+    } catch (_) {
+      _showMessage('Could not connect. Please try again.', error: true);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -100,7 +105,7 @@ class _AccountSettingsScreenState extends State<AccountSettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final user = FirebaseAuth.instance.currentUser;
+    final user = SupabaseConfig.client.auth.currentUser;
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(title: const Text('Account settings')),
@@ -111,15 +116,10 @@ class _AccountSettingsScreenState extends State<AccountSettingsScreen> {
             child: ListView(
               padding: const EdgeInsets.all(24),
               children: [
-                FutureBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-                  future: user == null
-                      ? null
-                      : FirebaseFirestore.instance
-                            .collection('userProfiles')
-                            .doc(user.uid)
-                            .get(),
+                FutureBuilder<Map<String, dynamic>?>(
+                  future: SupabaseUserProfileRepository().getCurrentProfile(),
                   builder: (context, snapshot) {
-                    final profile = snapshot.data?.data();
+                    final profile = snapshot.data;
                     if (profile == null) return const SizedBox.shrink();
                     return Card(
                       child: Padding(
@@ -142,13 +142,39 @@ class _AccountSettingsScreenState extends State<AccountSettingsScreen> {
                             Text(
                               'Vehicle: ${profile['vehicleDescription'] ?? '—'}',
                             ),
-                            Text('Phone: ${user?.phoneNumber ?? '—'}'),
                           ],
                         ),
                       ),
                     );
                   },
                 ),
+                if (SupabaseConfig.phoneVerificationEnabled) ...[
+                  const SizedBox(height: 16),
+                  ListTile(
+                    title: const Text('Phone verification'),
+                    subtitle: Text(
+                      user?.phoneConfirmedAt != null
+                          ? 'Verified: ${user?.phone ?? ""}'
+                          : 'No verified phone number',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: _busy
+                        ? null
+                        : () async {
+                            final verified = await Navigator.of(context)
+                                .push<bool>(
+                                  MaterialPageRoute(
+                                    builder: (_) =>
+                                        const PhoneVerificationScreen(),
+                                  ),
+                                );
+                            if (mounted && verified == true) {
+                              setState(() {});
+                              _showMessage('Phone number verified.');
+                            }
+                          },
+                  ),
+                ],
                 const SizedBox(height: 16),
                 Text(
                   'Change password',
@@ -194,7 +220,15 @@ class _AccountSettingsScreenState extends State<AccountSettingsScreen> {
                 ],
                 const SizedBox(height: 24),
                 TextButton.icon(
-                  onPressed: _busy ? null : FirebaseAuth.instance.signOut,
+                  onPressed: _busy
+                      ? null
+                      : () async {
+                          await SupabaseConfig.client.auth.signOut();
+                          if (context.mounted) {
+                            Navigator.of(context)
+                                .popUntil((route) => route.isFirst);
+                          }
+                        },
                   icon: const Icon(Icons.logout),
                   label: const Text('Sign out'),
                 ),

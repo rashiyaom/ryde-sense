@@ -1,4 +1,3 @@
-import 'dart:io';
 
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
@@ -11,7 +10,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../data/local_db/database.dart';
 import '../../../data/models/event_parameters.dart';
 import '../../../providers/db_providers.dart';
-import '../../../providers/camera_providers.dart';
+import '../../camera/presentation/event_photo_gallery.dart';
 
 /// Stable family provider — one stream per eventId, cached across rebuilds.
 /// This fixes the chart blank-state bug caused by inline StreamProvider creation.
@@ -219,7 +218,7 @@ class _EventDetailScreenState extends ConsumerState<EventDetailScreen> {
 
           const SizedBox(height: 14),
 
-          _EventCameraGallery(eventId: event.id),
+          EventPhotoGallery(eventId: event.id, evidenceJson: event.computedParameters),
 
           const SizedBox(height: 14),
 
@@ -658,104 +657,5 @@ class _EventDetailScreenState extends ConsumerState<EventDetailScreen> {
     if (await canLaunchUrl(uri)) {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
     }
-  }
-}
-
-class _EventCameraGallery extends ConsumerWidget {
-  const _EventCameraGallery({required this.eventId});
-
-  final int eventId;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final captures =
-        ref.watch(cameraCapturesForEventProvider(eventId)).value ?? const [];
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: AppStyles.cardDecoration(),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                'Incident Camera Context',
-                style: TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              Text(
-                '${captures.length} photo${captures.length == 1 ? '' : 's'}',
-                style: const TextStyle(
-                  color: AppColors.textSecondary,
-                  fontSize: 11,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          if (captures.isEmpty)
-            const Text(
-              'No USB camera image was mapped to this incident.',
-              style: TextStyle(color: AppColors.textTertiary, fontSize: 12),
-            )
-          else
-            SizedBox(
-              height: 112,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: captures.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 8),
-                itemBuilder: (_, index) {
-                  final capture = captures[index];
-                  final file = File(capture.filePath);
-                  return ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
-                    child: SizedBox(
-                      width: 150,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          file.existsSync()
-                              ? Image.file(
-                                  file,
-                                  fit: BoxFit.cover,
-                                  cacheWidth: 450,
-                                )
-                              : const ColoredBox(
-                                  color: AppColors.cardElevated,
-                                  child: Icon(
-                                    Icons.broken_image_outlined,
-                                    color: AppColors.textTertiary,
-                                  ),
-                                ),
-                          Align(
-                            alignment: Alignment.bottomCenter,
-                            child: Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.all(6),
-                              color: Colors.black.withValues(alpha: 0.68),
-                              child: Text(
-                                '#${capture.sequenceNo} • ${capture.trigger.replaceAll('_', ' ')}',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 9,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-        ],
-      ),
-    );
   }
 }

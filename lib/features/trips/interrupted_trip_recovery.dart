@@ -30,10 +30,15 @@ class InterruptedTripRecovery {
                   ..limit(1))
                 .getSingleOrNull();
 
+        final latestPhoto = await (db.select(db.cameraCaptures)
+              ..where((row) => row.tripId.equals(trip.id))
+              ..orderBy([(row) => OrderingTerm.desc(row.capturedAtUtc)])
+              ..limit(1)).getSingleOrNull();
         var endedAt = trip.startTimeUtc.toUtc();
         for (final timestamp in [
           latestSensor?.timestampUtc,
           latestLocation?.timestampUtc,
+          latestPhoto?.capturedAtUtc,
         ]) {
           if (timestamp != null && timestamp.isAfter(endedAt)) {
             endedAt = timestamp.toUtc();

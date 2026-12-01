@@ -43,6 +43,8 @@ void main() {
         deviceId,
         deviceName,
         payloadBytes,
+        legacyAccelerationUnit: LegacyAccelerationUnit.gravity,
+        legacyGyroscopeUnit: LegacyGyroscopeUnit.radiansPerSecond,
       );
 
       expect(parsed, isNotNull);
@@ -76,6 +78,8 @@ void main() {
         'watch_fork_01',
         'ESP32-Watch-FORK',
         byteData.buffer.asUint8List(),
+        legacyAccelerationUnit: LegacyAccelerationUnit.gravity,
+        legacyGyroscopeUnit: LegacyGyroscopeUnit.radiansPerSecond,
       );
 
       expect(parsed, isNotNull);
@@ -105,6 +109,8 @@ void main() {
         'watch_foot_01',
         'ESP32-Watch-FOOT',
         byteData.buffer.asUint8List(),
+        legacyAccelerationUnit: LegacyAccelerationUnit.gravity,
+        legacyGyroscopeUnit: LegacyGyroscopeUnit.radiansPerSecond,
       );
 
       expect(parsed, isNotNull);
@@ -126,6 +132,8 @@ void main() {
         'watch_test_24b',
         'ESP32-Watch',
         byteData.buffer.asUint8List(),
+        legacyAccelerationUnit: LegacyAccelerationUnit.gravity,
+        legacyGyroscopeUnit: LegacyGyroscopeUnit.radiansPerSecond,
       );
 
       expect(parsed, isNotNull);
@@ -146,6 +154,8 @@ void main() {
         'watch_csv',
         'ESP32-Watch',
         bytes,
+        legacyAccelerationUnit: LegacyAccelerationUnit.gravity,
+        legacyGyroscopeUnit: LegacyGyroscopeUnit.radiansPerSecond,
       );
 
       expect(parsed, isNotNull);
@@ -156,6 +166,20 @@ void main() {
       expect(parsed.gyroX, closeTo(-0.234, 0.01));
       expect(parsed.gyroY, closeTo(1.109, 0.01));
       expect(parsed.gyroZ, closeTo(-0.516, 0.01));
+    });
+
+    test('unknown legacy units are rejected and explicit degrees become radians', () {
+      final bytes = ByteData(24)..setFloat32(8, 1, Endian.little)
+        ..setFloat32(12, 180, Endian.little);
+      expect(Esp32WatchParser.parseEsp32Payload('id', 'watch', bytes.buffer.asUint8List()), isNull);
+      final row = Esp32WatchParser.parseEsp32Payload('id', 'watch', bytes.buffer.asUint8List(),
+        legacyAccelerationUnit: LegacyAccelerationUnit.gravity,
+        legacyGyroscopeUnit: LegacyGyroscopeUnit.degreesPerSecond)!;
+      expect(row.gyroX, closeTo(3.14159265, 0.00001));
+      expect(row.accelZ, closeTo(9.80665, 0.00001));
+      expect(row.quatW, isNull);
+      expect(row.linearAccelZ, isNull);
+      expect(Esp32WatchParser.parseEsp32Payload('id', 'watch', List.filled(20, 0)), isNull);
     });
 
     test('Handles empty input gracefully', () {

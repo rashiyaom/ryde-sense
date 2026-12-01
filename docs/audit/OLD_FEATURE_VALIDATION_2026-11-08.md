@@ -1,3 +1,5 @@
+> Historical validation record from before the Supabase migration. Backend deployment instructions here are obsolete; see [current setup](../SUPABASE_SETUP.md).
+
 # Older feature validation — first software round (8 November 2026)
 
 ## Executed checks

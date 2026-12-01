@@ -2,7 +2,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ride_sensor_capture/data/local_db/database.dart';
 import 'package:ride_sensor_capture/data/repositories/crowd_event_report_repository.dart';
-import 'package:ride_sensor_capture/data/repositories/firebase_crowd_event_sync_service.dart';
+import 'package:ride_sensor_capture/data/repositories/supabase_crowd_event_sync_service.dart';
 
 void main() {
   late AppDatabase db;
@@ -84,13 +84,15 @@ void main() {
       );
 
       expect(
-        (await repository.pendingUploads(ownerUid: 'driver-uid-1'))
-            .map((report) => report.id),
+        (await repository.pendingUploads(
+          ownerUid: 'driver-uid-1',
+        )).map((report) => report.id),
         [first.id],
       );
       expect(
-        (await repository.pendingUploads(ownerUid: 'driver-uid-2'))
-            .map((report) => report.id),
+        (await repository.pendingUploads(
+          ownerUid: 'driver-uid-2',
+        )).map((report) => report.id),
         [second.id],
       );
     },
@@ -167,12 +169,16 @@ void main() {
   );
 
   test(
-    'Firestore payload does not expose phone number or verification state',
+    'Supabase payload does not expose phone number or verification state',
     () async {
       final report = await repository.queue(validDraft());
-      final payload = FirebaseCrowdEventSyncService.toFirestore(report);
+      final payload = SupabaseCrowdEventSyncService.toSupabase(report);
 
       expect(payload['ownerUid'], 'driver-uid-1');
+      expect(
+        payload['observedAtUtc'],
+        report.observedAtUtc.toUtc().toIso8601String(),
+      );
       expect(payload['eventType'], 'road_impact');
       expect(payload['driverConfirmed'], isTrue);
       expect(payload['locationShareConsented'], isTrue);
@@ -182,7 +188,7 @@ void main() {
     },
   );
 
-  test('maps only known Cloud Function report outcomes', () {
+  test('maps only known server report outcomes', () {
     expect(
       CrowdReportServerResult.fromMap({
         'resultStatus': 'published',

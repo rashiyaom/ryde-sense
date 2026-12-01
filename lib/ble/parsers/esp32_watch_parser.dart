@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:math' as math;
 import 'dart:typed_data';
 import '../../core/utils/angular_units.dart';
 import '../models/raw_sensor_data.dart';
@@ -36,7 +35,23 @@ import '../models/ble_device_model.dart';
 ///
 /// 5. ASCII CSV String Fallback:
 ///    - Comma-delimited text like `acc_x,acc_y,acc_z,gyro_x,gyro_y,gyro_z`
+enum LegacyAccelerationUnit { metresPerSecondSquared, gravity }
+enum LegacyGyroscopeUnit { radiansPerSecond, degreesPerSecond }
+
 class Esp32WatchParser {
+  // Set only after checking installed firmware, e.g. --dart-define=WATCH_ACCEL_UNIT=g.
+  static LegacyAccelerationUnit? get configuredAccelerationUnit => switch (
+    const String.fromEnvironment('WATCH_ACCEL_UNIT')) {
+      'mps2' => LegacyAccelerationUnit.metresPerSecondSquared,
+      'g' => LegacyAccelerationUnit.gravity,
+      _ => null,
+    };
+  static LegacyGyroscopeUnit? get configuredGyroscopeUnit => switch (
+    const String.fromEnvironment('WATCH_GYRO_UNIT')) {
+      'radps' => LegacyGyroscopeUnit.radiansPerSecond,
+      'dps' => LegacyGyroscopeUnit.degreesPerSecond,
+      _ => null,
+    };
   static const String esp32DeviceName = 'ESP32-Watch';
   static const String esp32ServiceUuid = '0000ffe0-0000-1000-8000-00805f9b34fb';
   static const String esp32DataCharUuid = '0000ffe1-0000-1000-8000-00805f9b34fb';
@@ -49,8 +64,10 @@ class Esp32WatchParser {
   static RawSensorData? parseEsp32Payload(
     String deviceId,
     String deviceName,
-    List<int> dataBytes,
-  ) {
+    List<int> dataBytes, {
+    LegacyAccelerationUnit? legacyAccelerationUnit,
+    LegacyGyroscopeUnit? legacyGyroscopeUnit,
+  }) {
     if (dataBytes.isEmpty) return null;
 
     double? ax, ay, az;
@@ -65,7 +82,7 @@ class Esp32WatchParser {
       final byteData = ByteData.sublistView(uint8List);
       final len = uint8List.length;
 
-      final isV2 = len >= 32;
+      var isV2 = false;
 
       // ── Format 1: ASCII CSV String (contains comma 0x2C) ──
       if (dataBytes.contains(0x2C) && dataBytes.every((b) => b == 10 || b == 13 || (b >= 32 && b <= 126))) {
@@ -96,7 +113,8 @@ class Esp32WatchParser {
         }
       }
       // ── Format 2: 32-Byte Binary V2 (Timestamp + Seq + Role + 6-Axis Floats + Battery) ──
-      else if (isV2) {
+      else if (len == 32) {
+        isV2 = true;
         rawTimestampMs = byteData.getUint32(0, Endian.little);
         final roleByte = byteData.getUint8(6);
         if (roleByte == 1) {
@@ -111,21 +129,8 @@ class Esp32WatchParser {
         gy = byteData.getFloat32(23, Endian.little);
         gz = byteData.getFloat32(27, Endian.little);
       }
-      // ── Format 2b: Truncated 19..23 Byte V2 (Timestamp + Seq + Role + 3 Accel Floats) ──
-      else if (len >= 19 && len < 24) {
-        rawTimestampMs = byteData.getUint32(0, Endian.little);
-        final roleByte = byteData.getUint8(6);
-        if (roleByte == 1) {
-          inferredMount = 'fork';
-        } else if (roleByte == 2) {
-          inferredMount = 'footboard';
-        }
-        ax = byteData.getFloat32(7, Endian.little);
-        ay = byteData.getFloat32(11, Endian.little);
-        az = byteData.getFloat32(15, Endian.little);
-      }
       // ── Format 3: 28-Byte Binary (Timestamp + 6-Axis Floats) ──
-      else if (len >= 28) {
+      else if (len == 28) {
         rawTimestampMs = byteData.getUint32(0, Endian.little);
         ax = byteData.getFloat32(4, Endian.little);
         ay = byteData.getFloat32(8, Endian.little);
@@ -135,7 +140,7 @@ class Esp32WatchParser {
         gz = byteData.getFloat32(24, Endian.little);
       }
       // ── Format 4: 24-Byte Binary (6-Axis Floats) ──
-      else if (len >= 24) {
+      else if (len == 24) {
         ax = byteData.getFloat32(0, Endian.little);
         ay = byteData.getFloat32(4, Endian.little);
         az = byteData.getFloat32(8, Endian.little);
@@ -145,13 +150,14 @@ class Esp32WatchParser {
         gz = byteData.getFloat32(20, Endian.little);
       }
       // ── Format 5: 16-Byte Binary (Timestamp + 3-Axis Accel Floats) ──
-      else if (len >= 16) {
+      else if (len == 16) {
+        rawTimestampMs = byteData.getUint32(0, Endian.little);
         ax = byteData.getFloat32(4, Endian.little);
         ay = byteData.getFloat32(8, Endian.little);
         az = byteData.getFloat32(12, Endian.little);
       }
       // ── Format 6: 12-Byte Binary (3-Axis Accel Floats) ──
-      else if (len >= 12) {
+      else if (len == 12) {
         ax = byteData.getFloat32(0, Endian.little);
         ay = byteData.getFloat32(4, Endian.little);
         az = byteData.getFloat32(8, Endian.little);
@@ -177,14 +183,23 @@ class Esp32WatchParser {
           ax = null;
           ay = null;
           az = null;
-        } else if (!isV2) {
-          // If legacy values are within ±8 range, they might be in g's -> scale to m/s² for chart
-          final mag = ax * ax + ay * ay + az * az;
-          if (mag > 0.1 && mag < 16.0) {
-            ax = ax * AngularUnits.standardGravity;
-            ay = ay * AngularUnits.standardGravity;
-            az = az * AngularUnits.standardGravity;
-          }
+        }
+      }
+
+      // A board model does not specify wire units. Unknown legacy units must
+      // never be guessed from a sample's magnitude, particularly during impact.
+      if (!isV2) {
+        if (ax != null && legacyAccelerationUnit == null) return null;
+        if (gx != null && legacyGyroscopeUnit == null) return null;
+        if (legacyAccelerationUnit == LegacyAccelerationUnit.gravity) {
+          ax = ax == null ? null : ax * AngularUnits.standardGravity;
+          ay = ay == null ? null : ay * AngularUnits.standardGravity;
+          az = az == null ? null : az * AngularUnits.standardGravity;
+        }
+        if (legacyGyroscopeUnit == LegacyGyroscopeUnit.degreesPerSecond) {
+          gx = gx == null ? null : AngularUnits.degToRad(gx);
+          gy = gy == null ? null : AngularUnits.degToRad(gy);
+          gz = gz == null ? null : AngularUnits.degToRad(gz);
         }
       }
 
@@ -207,32 +222,8 @@ class Esp32WatchParser {
     }
 
     final monotonicMicros = rawTimestampMs != null ? rawTimestampMs * 1000 : null;
-    double? linAx, linAy, linAz;
-    double? qW, qX, qY, qZ;
-
-    if (ax != null && ay != null && az != null) {
-      final roll = math.atan2(ay, az);
-      final pitch = math.atan2(-ax, math.sqrt(ay * ay + az * az));
-      final cr = math.cos(roll * 0.5);
-      final sr = math.sin(roll * 0.5);
-      final cp = math.cos(pitch * 0.5);
-      final sp = math.sin(pitch * 0.5);
-
-      qW = cr * cp;
-      qX = sr * cp;
-      qY = cr * sp;
-      qZ = -sr * sp;
-
-      // Project 9.80665 m/s^2 gravity vector into body frame using quaternion attitude
-      final gxEst = 2.0 * (qX * qZ - qW * qY) * 9.80665;
-      final gyEst = 2.0 * (qW * qX + qY * qZ) * 9.80665;
-      final gzEst = (qW * qW - qX * qX - qY * qY + qZ * qZ) * 9.80665;
-
-      linAx = ax - gxEst;
-      linAy = ay - gyEst;
-      linAz = az - gzEst;
-    }
-
+    // Six raw axes do not provide measured attitude or gravity-free motion.
+    // Leave these absent until a separately validated fusion stage supplies them.
     return RawSensorData(
       deviceId: deviceId,
       deviceName: deviceName.isNotEmpty ? deviceName : esp32DeviceName,
@@ -246,13 +237,6 @@ class Esp32WatchParser {
       gyroX: gx,
       gyroY: gy,
       gyroZ: gz,
-      linearAccelX: linAx,
-      linearAccelY: linAy,
-      linearAccelZ: linAz,
-      quatW: qW,
-      quatX: qX,
-      quatY: qY,
-      quatZ: qZ,
       timestampMonotonicMicros: monotonicMicros,
       rawBytes: dataBytes,
     );

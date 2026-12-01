@@ -528,6 +528,8 @@ class BleConnectionManager {
                     model.id,
                     model.name,
                     valueBytes,
+                    legacyAccelerationUnit: Esp32WatchParser.configuredAccelerationUnit,
+                    legacyGyroscopeUnit: Esp32WatchParser.configuredGyroscopeUnit,
                   );
                 }
 

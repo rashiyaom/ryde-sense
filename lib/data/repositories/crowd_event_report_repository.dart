@@ -5,6 +5,7 @@ import 'package:drift/drift.dart';
 import '../local_db/database.dart';
 
 class CrowdEventReportDraft {
+  final String eventType;
   final String ownerUid;
   final int? tripId;
   final int? localReviewId;
@@ -22,6 +23,7 @@ class CrowdEventReportDraft {
   final bool locationShareConsented;
 
   const CrowdEventReportDraft({
+    this.eventType = 'road_impact',
     required this.ownerUid,
     required this.latitude,
     required this.longitude,
@@ -67,6 +69,7 @@ class CrowdEventReportRepository {
           .insert(
             CrowdEventReportsCompanion.insert(
               reportKey: key,
+              eventType: Value(draft.eventType),
               ownerUid: draft.ownerUid.trim(),
               tripId: Value(draft.tripId),
               localReviewId: Value(draft.localReviewId),
@@ -134,8 +137,12 @@ class CrowdEventReportRepository {
             ..where(
               (t) =>
                   t.syncStatus.equals('uploaded') &
-                  t.cloudEventId.isNull() &
-                  t.verificationStatus.equals('candidate') &
+                  t.verificationStatus.isIn([
+                    'candidate',
+                    'corroborated',
+                    'verified',
+                    'disputed',
+                  ]) &
                   (ownerUid == null
                       ? const Constant(true)
                       : t.ownerUid.equals(ownerUid)),
@@ -167,7 +174,7 @@ class CrowdEventReportRepository {
     ),
   );
 
-  /// Marks a report as delivered to Firestore. Its verification status remains
+  /// Marks a report as delivered to Supabase. Its verification status remains
   /// candidate until a server-authoritative status is fetched separately.
   Future<void> markUploaded(int id) => _updateSync(
     id,
@@ -183,7 +190,13 @@ class CrowdEventReportRepository {
     required String cloudEventId,
     required String verificationStatus,
   }) async {
-    const allowed = {'candidate', 'corroborated', 'verified', 'disputed'};
+    const allowed = {
+      'candidate',
+      'corroborated',
+      'verified',
+      'disputed',
+      'withdrawn',
+    };
     if (!allowed.contains(verificationStatus)) {
       throw ArgumentError.value(verificationStatus, 'verificationStatus');
     }
@@ -238,6 +251,17 @@ class CrowdEventReportRepository {
   }
 
   void _validate(CrowdEventReportDraft draft) {
+    if (!const {
+      'road_impact',
+      'bump',
+      'pothole',
+      'hazard',
+      'turn',
+      'braking',
+      'acceleration',
+    }.contains(draft.eventType)) {
+      throw ArgumentError('Unsupported event type');
+    }
     if (draft.ownerUid.trim().isEmpty) {
       throw ArgumentError('A signed-in driver UID is required.');
     }

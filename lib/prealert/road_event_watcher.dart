@@ -19,7 +19,7 @@ class RoadEventWatcher {
   final Set<Future<void>> _pending = {};
 
   RoadEventWatcher({required this.preAlertService, this.locationService,
-    this.minConfidence = 0.70, this.dedupeWindow = const Duration(seconds: 3)});
+    this.minConfidence = 0.70, this.dedupeWindow = const Duration(milliseconds: 600)});
 
   void beginTrip(int tripId) {
     _tripId = tripId;
@@ -51,10 +51,15 @@ class RoadEventWatcher {
     _episode = type;
     _lastDetectedAt = prediction.timestampUtc;
     final fix = locationService?.currentFix;
-    // Never stamp a new event with an old fix or a wildly inaccurate location.
-    final validFix = fix != null &&
-        prediction.timestampUtc.difference(fix.timestampUtc).inSeconds.abs() <= 10 &&
-        (fix.gpsAccuracyM == null || fix.gpsAccuracyM! <= 50) ? fix : null;
+    // Bound spatial uncertainty, including distance travelled since the fix.
+    final ageSeconds = fix == null ? double.infinity :
+        prediction.timestampUtc.difference(fix.timestampUtc).inMicroseconds / 1000000;
+    final accuracy = fix?.gpsAccuracyM;
+    final speed = fix?.gpsSpeedMps;
+    final validFix = fix != null && ageSeconds >= 0 && ageSeconds <= 2 &&
+        accuracy != null && accuracy.isFinite && accuracy > 0 &&
+        speed != null && speed.isFinite && speed >= 0 &&
+        accuracy + speed * ageSeconds <= 15 ? fix : null;
     final hf = preAlertService.handsfreeService;
     final operation = (hf != null
         ? hf.reviewLiveDetection(tripId: tripId, prediction: prediction, fix: validFix)

@@ -10,7 +10,7 @@ class CrowdEventReports extends Table {
   /// Stable client-generated idempotency key used by the cloud uploader.
   TextColumn get reportKey => text().unique()();
 
-  /// Firebase Auth UID captured when the report is queued. Never a phone number.
+  /// Supabase Auth UID captured when the report is queued. Never a phone number.
   TextColumn get ownerUid => text()();
 
   IntColumn get tripId => integer().nullable()();

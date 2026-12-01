@@ -30,7 +30,13 @@ class EventCrossValidator {
   static CrossValidationResult validateEvent({
     required String eventType,
     required List<SensorReading> readings,
+    bool timestampsSynchronized = false,
   }) {
+    // BLE arrival coincidence cannot establish physical wheel-to-wheel timing.
+    // Only a caller with independently calibrated timestamps may confirm it.
+    if (!timestampsSynchronized) {
+      return const CrossValidationResult(crossConfirmed: false);
+    }
     var sensor1Readings = readings.where((r) => r.mountLocation == 'left_hand').toList();
     var sensor2Readings = readings.where((r) => r.mountLocation == 'right_hand').toList();
 

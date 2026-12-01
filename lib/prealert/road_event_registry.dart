@@ -6,6 +6,7 @@ import 'package:drift/drift.dart';
 import '../data/local_db/database.dart';
 import '../location/geo_math.dart';
 import 'pre_alert_engine.dart';
+import '../features/live_events/community_cache.dart';
 import '../features/live_events/event_library_repository.dart';
 
 class HazardImportRow {
@@ -144,6 +145,7 @@ class RoadEventRegistry {
 
     final candidates = <RoadEventCandidate>[];
     for (final row in rows) {
+      if (!communityCacheFresh(row)) continue;
       // Old debug builds could store benchmark hazards as ordinary seeded rows.
       if (kReleaseMode &&
           (row.source == 'benchmark' ||
