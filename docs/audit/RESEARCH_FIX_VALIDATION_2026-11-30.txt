@@ -132,3 +132,24 @@ https://www.waveshare.com/wiki/ESP32-S3-Touch-AMOLED-2.06
 https://developer.android.com/reference/android/hardware/camera2/CaptureResult
 Board documentation identifies the sensor, not the installed BLE telemetry firmware.
 Android documentation distinguishes REALTIME sensor timestamps from unknown clocks.
+
+Hosted validation completed after the preceding fixes
+- Disposable three-account test passed against the deployed project: sign-in,
+  refresh, private candidate reports, two-account publication, paginated status,
+  consented photo access, withdrawal, and anonymous-access denial.
+- All synthetic accounts, reports, hazards and photo fixtures were removed.
+  No email was sent. Deployed database lint returned no SQL errors.
+
+1 December focused follow-up
+- Upload batches now rotate by report ID, scoped to the signed-in owner. A failed
+  oldest report cannot continually occupy the only slot; retries wrap around.
+  The cursor is in memory: restarting may retry the oldest report once again.
+- Prioritizing another account's report is rejected before changing its local state.
+- A changed authenticated account stops the old batch before its next submission.
+- Regression fixtures cover permanent-failure fairness, wrapping retries, eight
+  distinct uncertain frame identities, idempotent re-import, and ambiguous nearby
+  sensor detections retaining separate evidence.
+- Remaining research/hardware limitations listed above still apply. No new full
+  suite or device-validation claim is made by these focused follow-up checks.
+- Follow-up results: 10 sync/repository tests passed; 10 photo-import tests passed;
+  targeted Dart analysis found no issues; git diff --check passed.

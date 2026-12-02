@@ -40,7 +40,7 @@ class RideSensorCaptureApp extends StatelessWidget {
     return ProviderScope(
       child: MaterialApp(
         navigatorKey: _navigatorKey,
-        title: 'Ride Sensor Capture',
+        title: 'rydeSense',
         debugShowCheckedModeBanner: false,
         theme: buildAppTheme(),
         home: const SupabaseAuthGate(),

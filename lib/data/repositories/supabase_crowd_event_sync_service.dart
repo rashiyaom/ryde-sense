@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:crypto/crypto.dart';
+import '../../camera/event_evidence_query.dart';
+import '../../camera/phone_evidence_importer.dart';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -72,6 +75,8 @@ class SupabaseCrowdEventSyncService {
     : client = client ?? SupabaseConfig.client;
 
   Future<CrowdEventSyncResult>? _syncing;
+  String? _uploadOwner;
+  int _uploadCursor = 0;
   Future<CrowdEventSyncResult> syncPendingReports({
     int limit = 50,
     String? prioritizeReportKey,
@@ -94,9 +99,18 @@ class SupabaseCrowdEventSyncService {
       throw StateError('Sign in before uploading crowd-sourced reports.');
     }
 
-    final reports = await local.pendingUploads(limit: limit, ownerUid: user.id);
+    if (limit < 1 || limit > 200) throw ArgumentError.value(limit, 'limit', 'Use 1..200');
+    if (_uploadOwner != user.id) { _uploadOwner = user.id; _uploadCursor = 0; }
+    var reports = await local.pendingUploads(limit: limit, ownerUid: user.id, afterId: _uploadCursor);
+    if (reports.isEmpty && _uploadCursor != 0) {
+      _uploadCursor = 0;
+      reports = await local.pendingUploads(limit: limit, ownerUid: user.id);
+    }
     if (prioritizeReportKey != null) {
       final prioritized = await local.getByReportKey(prioritizeReportKey);
+      if (prioritized.ownerUid != user.id) {
+        throw StateError('Report belongs to a different signed-in driver.');
+      }
       if (const {
         'queued',
         'uploading',
@@ -110,7 +124,9 @@ class SupabaseCrowdEventSyncService {
     var uploaded = 0;
     var failed = 0;
     for (final report in reports) {
+      _uploadCursor = report.id;
       try {
+        if (client.auth.currentUser?.id != user.id) break;
         if (report.ownerUid != user.id) {
           throw StateError('Report belongs to a different signed-in driver.');
         }
@@ -171,6 +187,44 @@ class SupabaseCrowdEventSyncService {
       }
     }
     return CrowdEventSyncResult(uploaded: uploaded, failed: failed);
+  }
+
+  /// Explicitly consented late attachments; immutable report data is unchanged.
+  /// Registration is idempotent. Retry this action after a partial upload.
+  Future<int> attachLatePhotos(CrowdEventReport report, {required bool consented}) async {
+    final owner = client.auth.currentUser?.id;
+    if (!consented || owner == null || owner != report.ownerUid) {
+      throw StateError('Sign in as the report owner and consent to photo sharing.');
+    }
+    if (report.localReviewId == null) throw StateError('No local event is linked to this report.');
+    final review = await (local.db.select(local.db.liveEventReviews)
+      ..where((r) => r.id.equals(report.localReviewId!))).getSingle();
+    if (review.eventId == null || review.tripId != report.tripId) throw StateError('Event link unavailable.');
+    final trip = await (local.db.select(local.db.trips)
+      ..where((r) => r.id.equals(review.tripId))).getSingle();
+    if (trip.endTimeUtc == null) throw StateError('End the ride before attaching photos.');
+    await reconcileTripPhotoContext(local.db, review.tripId);
+    final photos = (await eventEvidenceQuery(local.db, review.eventId!).get()).take(8).toList();
+    if (photos.isEmpty) throw StateError('No linked photos are available yet.');
+    await client.rpc('attach_crowd_photos', params: {
+      'report_key': report.reportKey, 'consented': true,
+      'photos': photos.map((p) => {'id': p.id, 'phase': p.trigger,
+        'capturedAt': p.capturedAtUtc.toUtc().toIso8601String(), 'sha256': p.sha256}).toList(),
+    }).timeout(const Duration(seconds: 15));
+    var count = 0;
+    for (final photo in photos) {
+      if (client.auth.currentUser?.id != owner) throw StateError('Account changed; retry under the report owner.');
+      final bytes = await File(photo.filePath).readAsBytes();
+      if (bytes.length > 10485760 || sha256.convert(bytes).toString() != photo.sha256) {
+        throw StateError('Photo size or checksum changed.');
+      }
+      await client.storage.from('community-evidence').uploadBinary(
+        '$owner/${report.reportKey}/${photo.id}.jpg', bytes,
+        fileOptions: const FileOptions(contentType: 'image/jpeg', upsert: true),
+      ).timeout(const Duration(seconds: 20));
+      count++;
+    }
+    return count;
   }
 
   /// Checks pending server outcomes after an upload or when the app resumes.

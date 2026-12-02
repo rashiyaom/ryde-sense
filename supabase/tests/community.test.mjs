@@ -19,7 +19,7 @@ test('private reports, two-account verification, matching, withdrawal, absence a
  grant execute on all functions in schema auth to authenticated,anon;`);
  const uid = n => `00000000-0000-0000-0000-00000000000${n}`;
  for(let n=1;n<=5;n++) await db.query('insert into auth.users values($1)',[uid(n)]);
- for(const f of ['202611290001_initial.sql','202611300002_private_crowd_verification.sql','202611300003_consented_photo_evidence.sql','202611300004_paged_status.sql','202611300005_partition_report_locks.sql']) await db.exec(await readFile(new URL(`../migrations/${f}`,import.meta.url),'utf8'));
+ for(const f of ['202611290001_initial.sql','202611300002_private_crowd_verification.sql','202611300003_consented_photo_evidence.sql','202611300004_paged_status.sql','202611300005_partition_report_locks.sql','202612010001_late_photo_attachments.sql']) await db.exec(await readFile(new URL(`../migrations/${f}`,import.meta.url),'utf8'));
  const login = async n => { await db.exec('reset role; set role authenticated'); await db.query("select set_config('request.jwt.claim.sub',$1,false)",[uid(n)]); };
  const report = (key,n,extra={}) => ({reportKey:key,ownerUid:uid(n),eventType:'bump',latitude:12.97,longitude:77.59,horizontalAccuracyM:8,observedAtUtc:new Date().toISOString(),source:'manual',evidenceKind:'observation',driverConfirmed:true,locationShareConsented:true,...extra});
  const submit = r => db.query('select public.submit_crowd_report($1::jsonb)',[JSON.stringify(r)]);
@@ -29,12 +29,22 @@ test('private reports, two-account verification, matching, withdrawal, absence a
  await submit(report('one-again',1)); assert.equal((await visible()).rows.length,0,'same person cannot verify');
  await db.query("insert into storage.objects(bucket_id,name) values('community-evidence',$1)",[uid(1)+'/one/1.jpg']);
  await assert.rejects(db.query("insert into storage.objects(bucket_id,name) values('community-evidence',$1)",[uid(1)+'/unconsented/1.jpg']),/row-level/);
+ const latePhoto={id:2,phase:'after',capturedAt:new Date().toISOString(),sha256:'a'.repeat(64)};
+ const attach=(key,photos,consented=true)=>db.query('select public.attach_crowd_photos($1,$2::jsonb,$3) as photos',[key,JSON.stringify(photos),consented]);
+ await assert.rejects(attach('one',[latePhoto],false),/consent/);
+ const attached=(await attach('one',[latePhoto])).rows[0].photos;
+ assert.equal(attached.length,2,'late photo appended separately from immutable payload');
+ assert.equal((await attach('one',[latePhoto])).rows[0].photos.length,2,'idempotent registration');
+ await submit(first); // Original immutable report still retries successfully.
+ await assert.rejects(attach('one',[{...latePhoto,sha256:'b'.repeat(64)}]),/immutable/);
+ await assert.rejects(attach('one',Array.from({length:7},(_,i)=>({...latePhoto,id:3+i}))),/eight/);
+ await login(2); await assert.rejects(attach('one',[latePhoto]),/unavailable/);
  await login(2); assert.equal((await db.query('select * from storage.objects')).rows.length,0,'candidate photos private');
  assert.equal((await db.query('select * from public.crowd_reports')).rows.length,0,'private report hidden from other user');
  await submit(report('two',2,{latitude:12.9701}));
  let h=(await visible()).rows; assert.equal(h.length,1); assert.equal(h[0].independentDriverCount,2); assert.equal(h[0].status,'verified'); const id=h[0].id;
  assert.equal((await db.query('select * from storage.objects')).rows.length,1,'verified consented photo visible');
- assert.equal((await db.query('select public.community_evidence($1) as photos',[id])).rows[0].photos.length,1);
+ assert.equal((await db.query('select public.community_evidence($1) as photos',[id])).rows[0].photos.flat().length,1,'unuploaded late registrations are not listed');
  await login(1); let statuses=(await db.query('select public.community_report_statuses() as data')).rows[0].data;
  assert.equal(statuses.find(x=>x.reportKey==='one').verificationStatus,'verified','old submitter status refreshed');
  const page1=(await db.query('select public.community_report_statuses_page(null,1) as data')).rows[0].data;
@@ -42,6 +52,8 @@ test('private reports, two-account verification, matching, withdrawal, absence a
  const page2=(await db.query('select public.community_report_statuses_page($1,1) as data',[page1[0].reportKey])).rows[0].data;
  assert.equal(page2.length,1); assert.notEqual(page1[0].reportKey,page2[0].reportKey);
  await assert.rejects(db.query('select public.community_report_statuses_page(null,201)'),/Page size/);
+ await db.query("insert into storage.objects(bucket_id,name) values('community-evidence',$1)",[uid(1)+'/one/2.jpg']);
+ await login(2); assert.equal((await db.query('select * from storage.objects')).rows.length,2,'verified late photo is readable');
  await login(3); await submit(report('different-type',3,{eventType:'pothole'})); assert.equal((await visible()).rows.length,1,'different type does not falsely verify');
  await submit(report('far-away',3,{latitude:12.971})); assert.equal((await visible()).rows.length,1,'outside radius remains private');
  await login(2); await db.query('select public.withdraw_crowd_report($1)',['two']); assert.equal((await visible()).rows.length,0,'withdrawal removes two-person quorum');
@@ -51,6 +63,8 @@ test('private reports, two-account verification, matching, withdrawal, absence a
  await db.query('select public.report_hazard_absent($1,12.97,77.59,5)',[id]); assert.equal((await visible()).rows.length,1,'one absence cannot hide hazard');
  await login(5); await db.query('select public.report_hazard_absent($1,12.97,77.59,5)',[id]); assert.equal((await visible()).rows.length,0,'two absence reports hide hazard');
  assert.equal((await db.query('select * from storage.objects')).rows.length,0,'hidden hazard revokes photo reads');
+ await login(1); await db.query('select public.withdraw_crowd_report($1)',['one']);
+ await assert.rejects(attach('one',[{...latePhoto,id:3}]),/unavailable/);
  await login(1); await submit(report('east',1,{latitude:13.0,headingDeg:90}));
  await login(2); await submit(report('west',2,{latitude:13.0,headingDeg:270}));
  assert.equal((await visible()).rows.length,0,'opposing known directions stay separate');

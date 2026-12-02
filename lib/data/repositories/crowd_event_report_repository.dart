@@ -97,16 +97,18 @@ class CrowdEventReportRepository {
   Future<List<CrowdEventReport>> pendingUploads({
     int limit = 50,
     String? ownerUid,
+    int afterId = 0,
   }) =>
       (db.select(db.crowdEventReports)
             ..where(
               (t) =>
                   t.syncStatus.isIn(['queued', 'uploading', 'failed']) &
+                  t.id.isBiggerThanValue(afterId) &
                   (ownerUid == null
                       ? const Constant(true)
                       : t.ownerUid.equals(ownerUid)),
             )
-            ..orderBy([(t) => OrderingTerm(expression: t.createdAtUtc)])
+            ..orderBy([(t) => OrderingTerm(expression: t.id)])
             ..limit(limit))
           .get();
 

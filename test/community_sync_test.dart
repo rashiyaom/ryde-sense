@@ -12,6 +12,41 @@ import 'package:ride_sensor_capture/data/repositories/supabase_crowd_event_sync_
 import 'supabase_repository_resilience_test.dart' show authResponse, uid;
 
 void main() {
+  test('a permanently failing first report cannot starve later uploads', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final repo = CrowdEventReportRepository(db);
+    Future<CrowdEventReport> queue() => repo.queue(CrowdEventReportDraft(
+      ownerUid: uid, eventType: 'bump', latitude: 12, longitude: 77,
+      horizontalAccuracyM: 5, observedAtUtc: DateTime.now().toUtc(),
+      source: 'manual', evidenceKind: 'observation', driverConfirmed: true,
+      locationShareConsented: true));
+    final first = await queue();
+    final second = await queue();
+    final attempted = <String>[];
+    final client = SupabaseClient('https://example.test', 'test-public-key',
+      authOptions: const AuthClientOptions(autoRefreshToken: false),
+      postgrestOptions: const PostgrestClientOptions(retryEnabled: false),
+      httpClient: MockClient((request) async {
+        if (request.url.path.startsWith('/auth/')) {
+          return http.Response(jsonEncode(authResponse()), 200, headers: {'content-type': 'application/json'}, request: request);
+        }
+        final key = jsonDecode(request.body)['report']['reportKey'] as String;
+        attempted.add(key);
+        return http.Response(key == first.reportKey ? '{"message":"permanent failure"}' : 'null',
+          key == first.reportKey ? 400 : 200, headers: {'content-type': 'application/json'}, request: request);
+      }));
+    addTearDown(client.dispose);
+    await client.auth.signInWithPassword(email: 'rider@example.com', password: 'password123');
+    final sync = SupabaseCrowdEventSyncService(local: repo, client: client);
+    expect((await sync.syncPendingReports(limit: 1)).failed, 1);
+    final next = await sync.syncPendingReports(limit: 1);
+    expect(next.uploaded, 1, reason: (await repo.getById(second.id)).lastSyncError);
+    expect((await repo.getById(second.id)).syncStatus, 'uploaded');
+    expect((await sync.syncPendingReports(limit: 1)).failed, 1);
+    expect(attempted, [first.reportKey, second.reportKey, first.reportKey]);
+  });
+
   test('retries one immutable report and refreshes its status after later contributors', () async {
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     addTearDown(db.close);

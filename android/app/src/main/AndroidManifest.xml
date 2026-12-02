@@ -31,7 +31,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
-        android:label="RideSense Research"
+        android:label="rydeSense"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

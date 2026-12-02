@@ -6,6 +6,7 @@ import 'dart:convert';
 
 import 'community_service.dart';
 import '../../camera/phone_evidence_importer.dart';
+import '../../camera/event_evidence_query.dart';
 
 import 'package:geolocator/geolocator.dart';
 
@@ -731,6 +732,8 @@ class _EventLibraryScreenState extends ConsumerState<EventLibraryScreen>
                               dense: true,
                               contentPadding: EdgeInsets.zero,
                               title: Text(_crowdStatusLabel(report)),
+                              onTap: report.localReviewId != null && report.syncStatus == 'uploaded' && report.verificationStatus != 'withdrawn'
+                                  ? () => _attachLatePhotos(report) : null,
                               trailing: report.verificationStatus == 'withdrawn'
                                   ? null
                                   : TextButton(
@@ -743,7 +746,7 @@ class _EventLibraryScreenState extends ConsumerState<EventLibraryScreen>
                                     ),
                               subtitle: Text(
                                 report.lastSyncError ??
-                                    'Observed ${report.observedAtUtc.toLocal()}',
+                                    'Observed ${report.observedAtUtc.toLocal()}${report.localReviewId != null && report.syncStatus == 'uploaded' ? ' · Tap to attach or retry photos' : ''}',
                               ),
                             ),
                         ],
@@ -890,12 +893,29 @@ class _EventLibraryScreenState extends ConsumerState<EventLibraryScreen>
     );
   }
 
+  bool _attachingPhotos = false;
+  Future<void> _attachLatePhotos(CrowdEventReport report) async {
+    if (_attachingPhotos) return;
+    _attachingPhotos = true;
+    try {
+      final consent = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
+        title: const Text('Attach event photos?'),
+        content: const Text('Upload up to eight linked photos in total to this existing report? Photos may show people or plates. They stay private until the hazard meets the community verification threshold. Retrying safely resumes a partial upload.'),
+        actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Upload photos'))],
+      ));
+      if (consent != true || !mounted) return;
+      final count = await ref.read(crowdEventSyncServiceProvider).attachLatePhotos(report, consented: true);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$count event photos uploaded.')));
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Photo upload incomplete: $error. Tap the report to retry.')));
+    } finally { _attachingPhotos = false; }
+  }
+
   Future<bool> _photoConsent(int? eventId) async {
     if (eventId == null) return false;
     final db = ref.read(appDatabaseProvider);
-    final photos = await (db.select(
-      db.cameraCaptures,
-    )..where((p) => p.linkedEventId.equals(eventId))).get();
+    final photos = await eventEvidenceQuery(db, eventId).get();
     if (photos.isEmpty || !mounted) return false;
     return await showDialog<bool>(
           context: context,

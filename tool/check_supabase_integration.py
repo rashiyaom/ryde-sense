@@ -4,6 +4,7 @@ Run: python3 tool/check_supabase_integration.py --run-live
 All test accounts and generated hazards are deleted in finally.
 """
 import json
+import hashlib
 import secrets
 import subprocess
 import sys
@@ -111,6 +112,19 @@ try:
             assert nearby[0]['independentDriverCount'] == i+1
         api('/rest/v1/shared_road_events?id=eq.'+outcome['sharedEventId'], 'PATCH', {'status': 'verified'}, token=token, expected=(403,))
         print(f'Account {i+1}: sign-in, refresh, profile, privacy, upload/retry and {outcome["verificationStatus"]} passed.')
+    if with_photo_fixture:
+        fixture=bytes([255,216,255,217])
+        late={'report_key':report_keys[0], 'consented':True, 'photos':[
+            {'id':99,'phase':'after','capturedAt':datetime.now(timezone.utc).isoformat(),
+             'sha256':hashlib.sha256(fixture).hexdigest()}]}
+        api('/rest/v1/rpc/attach_crowd_photos','POST',{**late,'consented':False},token=tokens[0],expected=(400,))
+        api('/rest/v1/rpc/attach_crowd_photos','POST',late,token=tokens[1],expected=(400,))
+        api('/rest/v1/rpc/attach_crowd_photos','POST',late,token=tokens[0])
+        api('/rest/v1/rpc/attach_crowd_photos','POST',late,token=tokens[0])
+        photo_paths.append(users[0]+'/'+report_keys[0]+'/99.jpg')
+        api('/storage/v1/object/community-evidence/'+photo_paths[-1],'POST',token=tokens[0],binary=fixture)
+        assert api('/storage/v1/object/sign/community-evidence/'+photo_paths[-1],'POST',{'expiresIn':60},token=tokens[1]).get('signedURL')
+        print('Late attachment: explicit consent, ownership, idempotent registration and verified photo access passed.')
     statuses = api('/rest/v1/rpc/community_report_statuses_page', 'POST',
                    {'after_key': None, 'page_size': 50}, token=tokens[0])
     assert statuses[0]['verificationStatus'] == 'verified', 'First contributor must see updated status'

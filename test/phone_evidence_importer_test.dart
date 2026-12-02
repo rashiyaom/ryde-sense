@@ -97,6 +97,33 @@ void main() {
     expect((await db.select(db.eventRecords).get()).every((e) => e.status == 'pending_confirmation'), true);
   });
 
+  test('uncertain phases retain eight distinct planned frame identities', () async {
+    for (final photo in manifest['photos'] as List) {
+      photo['plannedPhase'] = photo['phase'];
+      photo['phase'] = 'uncertain';
+    }
+    final id = await importer.importEncounter(manifest);
+    final rows = await captures.watchForEvent(id!).first;
+    expect(rows, hasLength(8));
+    expect(rows.map((r) => r.captureKey).toSet(), hasLength(8));
+    expect(rows.every((r) => r.trigger == 'uncertain'), true);
+    await importer.importEncounter(manifest);
+    expect(await captures.watchForEvent(id).first, hasLength(8));
+  });
+  test('ambiguous nearby detections never borrow each others photo evidence', () async {
+    final ids = <int>[];
+    for (var i = 0; i < 2; i++) {
+      ids.add(await db.into(db.eventRecords).insert(EventRecordsCompanion.insert(
+        eventType: 'bump', startTimestamp: DateTime.fromMillisecondsSinceEpoch(2000 + i * 500, isUtc: true),
+        endTimestamp: Value(DateTime.fromMillisecondsSinceEpoch(4000 + i * 500, isUtc: true)),
+        tripId: Value(trip), status: 'pending_confirmation', triggerPhrase: const Value('live_sensor'),
+        startGpsLat: const Value(19), startGpsLng: const Value(72))));
+    }
+    final context = await importer.importEncounter(manifest);
+    expect(await captures.watchForEvent(context!).first, hasLength(8));
+    for (final id in ids) { expect(await captures.watchForEvent(id).first, isEmpty); }
+  });
+
   test('recovery after a partial import resumes without duplicates', () async {
     final broken = File('${root.path}/after_3.jpg');
     await broken.delete();

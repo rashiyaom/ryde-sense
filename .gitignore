@@ -58,3 +58,10 @@ app.*.map.json
 # Supabase CLI local linkage/cache
 supabase/.temp/
 supabase/.branches/
+
+# Device-specific raw flash dumps (NVS keys / LittleFS / full 32MB clone) stay local
+/firmware/aerosync_original_backup/nvs.bin
+/firmware/aerosync_original_backup/spiffs.bin
+/firmware/aerosync_original_backup/coredump.bin
+/firmware/aerosync_original_backup/*-full-32mb.bin
+/firmware/aerosync_original_backup/SHA256SUMS.txt
